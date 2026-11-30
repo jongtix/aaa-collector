@@ -552,60 +552,45 @@ class FinraCdnDailyLoaderImplTest {
             verify(mockMetrics).recordTickerReuseReviewedSkips(0);
         }
 
+        /** AC-08 공통 검증 — 한 종목의 한 날짜 행을 적재했을 때 upsert가 호출되고 게이트 제외 0, 두 카운터 기록 인자가 모두 0인지 확인한다. */
+        private void assertLoadedWithZeroCounters(Stock stock, LocalDate date) {
+            when(parser.parse("BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row(stock.getSymbol(), 10, 100)), 0));
+
+            FinraCdnDailyLoadOutcome outcome =
+                    splitLoader.loadDate(date, List.of("BODY"), symbolMap(stock));
+
+            verify(shortSaleOverseasRepository)
+                    .upsertDaily(
+                            eq(stock.getId()),
+                            eq(date),
+                            bd("10"),
+                            bd("100"),
+                            any(LocalDateTime.class),
+                            isNull(),
+                            isNull());
+            assertThat(outcome.gateExcluded()).isZero();
+            verify(mockMetrics).recordTickerReuseSkips(0);
+            verify(mockMetrics).recordTickerReuseReviewedSkips(0);
+        }
+
         @Test
-        @DisplayName("AC-08: 경계 당일·상장 이후·상장일 미상 행은 판정 여부와 무관하게 적재되고 두 카운터 인자는 모두 0이다")
-        void reviewStateDoesNotChangeLoading() {
-            // Arrange
-            Stock x = reviewedStock(1L, "X");
-            Stock w = stock(2L, "W", null, REVIEWED_LISTED_DATE);
-            LocalDate afterListing = LocalDate.of(2024, 5, 1);
-            LocalDate unknownListing = LocalDate.of(2020, 1, 2);
-            when(parser.parse("X-BODY"))
-                    .thenReturn(new ParsedFileResult(List.of(row("X", 10, 100)), 0));
-            when(parser.parse("W-BODY"))
-                    .thenReturn(new ParsedFileResult(List.of(row("W", 10, 100)), 0));
+        @DisplayName("AC-08(a): 판정 완료 종목의 상장일 당일(경계) 행은 적재되고 두 카운터 인자는 0이다")
+        void reviewedStockOnListedDate_loaded() {
+            assertLoadedWithZeroCounters(reviewedStock(1L, "X"), REVIEWED_LISTED_DATE);
+        }
 
-            // Act
-            FinraCdnDailyLoadOutcome onBoundary =
-                    splitLoader.loadDate(REVIEWED_LISTED_DATE, List.of("X-BODY"), symbolMap(x));
-            FinraCdnDailyLoadOutcome afterwards =
-                    splitLoader.loadDate(afterListing, List.of("X-BODY"), symbolMap(x));
-            FinraCdnDailyLoadOutcome ungated =
-                    splitLoader.loadDate(unknownListing, List.of("W-BODY"), symbolMap(w));
+        @Test
+        @DisplayName("AC-08(b): 판정 완료 종목의 상장 이후 행은 적재되고 두 카운터 인자는 0이다")
+        void reviewedStockAfterListing_loaded() {
+            assertLoadedWithZeroCounters(reviewedStock(1L, "X"), LocalDate.of(2024, 5, 1));
+        }
 
-            // Assert
-            verify(shortSaleOverseasRepository)
-                    .upsertDaily(
-                            eq(1L),
-                            eq(REVIEWED_LISTED_DATE),
-                            bd("10"),
-                            bd("100"),
-                            any(LocalDateTime.class),
-                            isNull(),
-                            isNull());
-            verify(shortSaleOverseasRepository)
-                    .upsertDaily(
-                            eq(1L),
-                            eq(afterListing),
-                            bd("10"),
-                            bd("100"),
-                            any(LocalDateTime.class),
-                            isNull(),
-                            isNull());
-            verify(shortSaleOverseasRepository)
-                    .upsertDaily(
-                            eq(2L),
-                            eq(unknownListing),
-                            bd("10"),
-                            bd("100"),
-                            any(LocalDateTime.class),
-                            isNull(),
-                            isNull());
-            assertThat(onBoundary.gateExcluded()).isZero();
-            assertThat(afterwards.gateExcluded()).isZero();
-            assertThat(ungated.gateExcluded()).isZero();
-            verify(mockMetrics, times(3)).recordTickerReuseSkips(0);
-            verify(mockMetrics, times(3)).recordTickerReuseReviewedSkips(0);
+        @Test
+        @DisplayName("AC-08(W): 상장일 미상 종목은 판정 상장일이 있어도 무게이트로 적재되고 두 카운터 인자는 0이다")
+        void listedDateUnknownWithReviewedDate_loadedUngated() {
+            assertLoadedWithZeroCounters(
+                    stock(2L, "W", null, REVIEWED_LISTED_DATE), LocalDate.of(2020, 1, 2));
         }
 
         @Test
