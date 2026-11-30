@@ -22,6 +22,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -470,6 +471,90 @@ class WatchlistWriterPersistenceIntegrationTest {
                             Boolean.class,
                             stock.getId());
             assertThat(overriddenInDb).isTrue();
+        }
+    }
+
+    // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+    @Nested
+    @DisplayName("티커 재사용 판정 상장일 매핑 — 운영자 전용 읽기 전용 컬럼 (REQ-SSOR-001,002, AC-01,02)")
+    class TickerReuseReviewedListedDatePersistence {
+
+        @Test
+        @DisplayName("AC-01: 컬럼은 DATE·NULL 허용, 신규 종목은 NULL, root 설정값은 em.clear() 후 엔티티가 읽는다")
+        void reviewedListedDate_mappedAsNullableDateReadByEntity() {
+            // Arrange
+            JdbcTemplate rootJdbcTemplate = RootFixtureCleaner.rootJdbcTemplate(MYSQL.getJdbcUrl());
+            Map<String, Object> column =
+                    rootJdbcTemplate.queryForMap(
+                            "SELECT DATA_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS"
+                                    + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'stocks'"
+                                    + " AND COLUMN_NAME = 'ticker_reuse_reviewed_listed_date'");
+
+            // Act — 앱 경로로 신규 해외 종목 저장 후 재조회
+            Stock stock = savedStock("SERV", Market.NASDAQ, "Serve Robotics", true, null);
+            em.clear();
+            Stock inserted = stockRepository.findById(stock.getId()).orElseThrow();
+            LocalDate insertedInDb =
+                    rootJdbcTemplate.queryForObject(
+                            "SELECT ticker_reuse_reviewed_listed_date FROM stocks WHERE id = ?",
+                            LocalDate.class,
+                            stock.getId());
+
+            // 운영 채널과 동일한 root 경로로 판정 상장일 설정 후 fresh 재조회
+            rootJdbcTemplate.update(
+                    "UPDATE stocks SET ticker_reuse_reviewed_listed_date = ? WHERE id = ?",
+                    LocalDate.of(2024, 3, 8),
+                    stock.getId());
+            em.clear();
+            Stock reviewed = stockRepository.findById(stock.getId()).orElseThrow();
+
+            // Assert
+            assertThat(column.get("DATA_TYPE")).isEqualTo("date");
+            assertThat(column.get("IS_NULLABLE")).isEqualTo("YES");
+            assertThat(insertedInDb).isNull();
+            assertThat(inserted.getTickerReuseReviewedListedDate()).isNull();
+            assertThat(reviewed.getTickerReuseReviewedListedDate())
+                    .isEqualTo(LocalDate.of(2024, 3, 8));
+        }
+
+        @Test
+        @DisplayName("AC-02: 상장일 하향 보정·상장 상태 반영 UPDATE에도 root가 설정한 판정 상장일은 불변")
+        void reviewedListedDate_notOverwrittenByAppUpdate() {
+            // Arrange — root로 상장일과 판정 상장일을 같은 값으로 세운다(오버라이드 표시 없음)
+            Stock stock = savedStock("SERV", Market.NASDAQ, "Serve Robotics", true, null);
+            JdbcTemplate rootJdbcTemplate = RootFixtureCleaner.rootJdbcTemplate(MYSQL.getJdbcUrl());
+            rootJdbcTemplate.update(
+                    "UPDATE stocks SET listed_date = ?, ticker_reuse_reviewed_listed_date = ?"
+                            + " WHERE id = ?",
+                    LocalDate.of(2024, 3, 8),
+                    LocalDate.of(2024, 3, 8),
+                    stock.getId());
+            StockInfo info =
+                    new StockInfo(
+                            AssetType.STOCK,
+                            "Serve Robotics",
+                            LocalDate.of(2024, 2, 1), // 하향 보정 유발
+                            null,
+                            Market.NASDAQ,
+                            ListingStatus.HALTED, // active true → false 유발
+                            null);
+
+            // Act
+            watchlistWriter.upsertAll(
+                    List.of(new ResolvedStock("SERV", "Serve Robotics", Market.NASDAQ, info)), 0);
+            em.clear();
+
+            // Assert — 다른 필드는 바뀌었지만(UPDATE 발생 증거) 판정 상장일은 root 설정값 그대로다
+            Stock updated = stockRepository.findById(stock.getId()).orElseThrow();
+            assertThat(updated.getListedDate()).isEqualTo(LocalDate.of(2024, 2, 1));
+            assertThat(updated.isActive()).isFalse();
+            LocalDate reviewedInDb =
+                    rootJdbcTemplate.queryForObject(
+                            "SELECT ticker_reuse_reviewed_listed_date FROM stocks WHERE id = ?",
+                            LocalDate.class,
+                            stock.getId());
+            assertThat(reviewedInDb).isEqualTo(LocalDate.of(2024, 3, 8));
+            assertThat(updated.isTickerReuseReviewed()).isFalse(); // 상장일 변경 → 재개방
         }
     }
 }
