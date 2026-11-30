@@ -12,7 +12,8 @@ package com.aaa.collector.stock.shortsale.overseas.backfill;
  * @param skipped 파싱 skip 수(요약 행·빈값·음수·컬럼 부족)
  * @param unmatched 매칭 실패 심볼 수(symbolMap에 없는 심볼)
  * @param gateExcluded 상장일 게이트로 제외된 행 수(매칭되었으나 거래일이 상장일보다 이른 경우,
- *     SPEC-COLLECTOR-SHORTSALE-OVERSEAS-002 REQ-SSOG-013/016 — unmatched와 독립 집계)
+ *     SPEC-COLLECTOR-SHORTSALE-OVERSEAS-002 REQ-SSOG-013/016 — unmatched와 독립 집계). 운영자 판정 완료 종목의 제외와
+ *     미검토 종목의 제외를 합한 값이다(SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-008 — 카운터는 둘로 나뉘어도 이 값은 합계)
  */
 public record FinraCdnDailyLoadOutcome(
         int kept, int raw, int skipped, int unmatched, int gateExcluded) {}
