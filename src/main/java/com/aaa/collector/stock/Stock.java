@@ -72,6 +72,11 @@ public class Stock extends BaseEntity {
     @Column(name = "listed_date_overridden", updatable = false)
     private final boolean listedDateOverridden; // 운영자 전용 표시 — 앱은 설정·해제하지 않음(REQ-SSOG-030)
 
+    // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+    // 운영자 CIK 판정 당시 상장일, NULL=미판정. 운영자 전용 — 앱은 설정·변경·해제하지 않음(REQ-SSOR-002)
+    @Column(name = "ticker_reuse_reviewed_listed_date", updatable = false)
+    private final LocalDate tickerReuseReviewedListedDate;
+
     @Builder
     private Stock(
             String symbol,
@@ -84,7 +89,8 @@ public class Stock extends BaseEntity {
             LocalDateTime watchlistRemovedAt,
             LocalDate delistedAt,
             DelistingReason delistingReason,
-            boolean listedDateOverridden) {
+            boolean listedDateOverridden,
+            LocalDate tickerReuseReviewedListedDate) {
         super();
         this.symbol = symbol;
         this.nameKo = nameKo;
@@ -97,6 +103,21 @@ public class Stock extends BaseEntity {
         this.delistedAt = delistedAt;
         this.delistingReason = delistingReason;
         this.listedDateOverridden = listedDateOverridden;
+        this.tickerReuseReviewedListedDate = tickerReuseReviewedListedDate;
+    }
+
+    /**
+     * 운영자가 이 종목의 티커 재사용 신원 판정을 현재 상장일 기준으로 마쳤는지 판정한다 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+     * REQ-SSOR-003,004).
+     *
+     * <p>판정 상장일이 non-null이고 현재 {@code listedDate}도 non-null이며 두 값이 정확히 같을 때만 참이다. 판정 상장일 단독으로는 참이
+     * 되지 않는다 — 판정 이후 상장일이 어떤 경로로든(자동 하향 보정, 운영자 오버라이드) 바뀌면 게이트 경계가 달라지므로 운영자 조치 없이 미검토로 재개방된다.
+     *
+     * @return 판정 상장일 = 현재 상장일이면 {@code true}
+     */
+    public boolean isTickerReuseReviewed() {
+        return this.tickerReuseReviewedListedDate != null
+                && this.tickerReuseReviewedListedDate.equals(this.listedDate);
     }
 
     /**

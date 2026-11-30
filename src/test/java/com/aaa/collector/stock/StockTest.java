@@ -233,6 +233,74 @@ class StockTest {
     }
 
     // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-002
+    // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+    @Nested
+    @DisplayName("티커 재사용 검토 완료 판정 — 판정 상장일 = 현재 상장일 (REQ-SSOR-003,004)")
+    class TickerReuseReviewed {
+
+        private static Stock overseasStock(LocalDate listedDate, LocalDate reviewedListedDate) {
+            return Stock.builder()
+                    .symbol("SERV")
+                    .nameEn("Serve Robotics")
+                    .market(Market.NASDAQ)
+                    .assetType(AssetType.STOCK)
+                    .active(true)
+                    .listedDate(listedDate)
+                    .tickerReuseReviewedListedDate(reviewedListedDate)
+                    .build();
+        }
+
+        @Test
+        @DisplayName("AC-03(a): 판정 상장일 = 상장일 → 검토 완료")
+        void reviewedEqualsListed_isReviewed() {
+            Stock stock = overseasStock(LocalDate.of(2024, 3, 8), LocalDate.of(2024, 3, 8));
+
+            assertThat(stock.isTickerReuseReviewed()).isTrue();
+        }
+
+        @Test
+        @DisplayName("AC-03(b): 판정 상장일 NULL → 미검토")
+        void reviewedNull_isNotReviewed() {
+            Stock stock = overseasStock(LocalDate.of(2024, 3, 8), null);
+
+            assertThat(stock.isTickerReuseReviewed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("AC-03(c): 판정 상장일과 상장일이 다름 → 미검토")
+        void reviewedDiffersFromListed_isNotReviewed() {
+            Stock stock = overseasStock(LocalDate.of(2024, 3, 8), LocalDate.of(2024, 4, 18));
+
+            assertThat(stock.isTickerReuseReviewed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("AC-03(d): 상장일 NULL → 미검토(판정 상장일 단독으로 참이 되지 않음)")
+        void listedNull_isNotReviewed() {
+            Stock stock = overseasStock(null, LocalDate.of(2024, 3, 8));
+
+            assertThat(stock.isTickerReuseReviewed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("AC-04: 판정 이후 상장일 하향 보정 → 같은 인스턴스에서 미검토로 재개방, 판정 상장일은 불변")
+        void downCorrectionAfterReview_reopensReview() {
+            // Arrange
+            LocalDate reviewed = LocalDate.of(2024, 3, 8);
+            Stock stock = overseasStock(reviewed, reviewed);
+            assertThat(stock.isTickerReuseReviewed()).isTrue();
+
+            // Act
+            boolean changed = stock.correctListedDateDownTo(LocalDate.of(2024, 2, 1));
+
+            // Assert
+            assertThat(changed).isTrue();
+            assertThat(stock.getListedDate()).isEqualTo(LocalDate.of(2024, 2, 1));
+            assertThat(stock.isTickerReuseReviewed()).isFalse();
+            assertThat(stock.getTickerReuseReviewedListedDate()).isEqualTo(reviewed);
+        }
+    }
+
     @Nested
     @DisplayName("운영자 오버라이드 표시 가드 — 방향 무관 자동 경로 차단 (REQ-SSOG-023,028(g),029,030,031)")
     class ListedDateOverrideGuard {
