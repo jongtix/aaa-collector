@@ -9,7 +9,9 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
@@ -34,6 +36,8 @@ class BatchMetricsTest {
     private static final String SILENT_DROP = "aaa_collector_batch_silent_drops_total";
     private static final String PARSE_REJECT = "aaa_collector_batch_parse_rejections_total";
     private static final String TICKER_REUSE_SKIP = "aaa_collector_finra_ticker_reuse_skip_total";
+    private static final String TICKER_REUSE_REVIEWED_SKIP =
+            "aaa_collector_finra_ticker_reuse_reviewed_skip_total";
 
     @Nested
     @DisplayName("배치 회차 완료 기록 (REQ-OBSV-020)")
@@ -353,6 +357,53 @@ class BatchMetricsTest {
 
             assertThat(registry.get(TICKER_REUSE_SKIP).meter().getId().getType())
                     .isEqualTo(io.micrometer.core.instrument.Meter.Type.COUNTER);
+        }
+    }
+
+    // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+    @Nested
+    @DisplayName(
+            "FINRA 판정 완료 종목 게이트 제외 카운터 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-009,012)")
+    class TickerReuseReviewedSkip {
+
+        @Test
+        @DisplayName("AC-10: 기록 전 0 시계열(라벨 없음) → 0 전달 후 0 → 5 전달 후 5, 기존 카운터는 영향 없음")
+        void preRegisteredZeroThenAccumulates_existingCounterUntouched() {
+            // Arrange
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            BatchMetrics metrics =
+                    new BatchMetrics(
+                            registry,
+                            Clock.systemDefaultZone(),
+                            mock(BatchLastLoadRepository.class));
+            metrics.initTickerReuseSkipCounter();
+            metrics.initTickerReuseReviewedSkipCounter();
+
+            // Act & Assert
+            Counter reviewed = registry.get(TICKER_REUSE_REVIEWED_SKIP).counter();
+            assertThat(reviewed.getId().getTags()).isEmpty();
+            assertThat(reviewed.getId().getType()).isEqualTo(Meter.Type.COUNTER);
+            assertThat(reviewed.count()).isEqualTo(0.0);
+
+            metrics.recordTickerReuseReviewedSkips(0);
+            assertThat(registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count()).isEqualTo(0.0);
+
+            metrics.recordTickerReuseReviewedSkips(5);
+            assertThat(registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count()).isEqualTo(5.0);
+
+            assertThat(registry.get(TICKER_REUSE_SKIP).counter().count()).isEqualTo(0.0);
+            assertThat(registry.get(TICKER_REUSE_SKIP).counter().getId().getTags()).isEmpty();
+        }
+
+        @Test
+        @DisplayName(
+                "AC-13: 기존 카운터 상수는 aaa_collector_finra_ticker_reuse_skip_total 그대로이고 새 카운터와 이름이 다르다")
+        void existingCounterNameUnchanged() {
+            assertThat(BatchMetrics.TICKER_REUSE_SKIP_NAME)
+                    .isEqualTo("aaa_collector_finra_ticker_reuse_skip_total");
+            assertThat(BatchMetrics.TICKER_REUSE_REVIEWED_SKIP_NAME)
+                    .isEqualTo(TICKER_REUSE_REVIEWED_SKIP)
+                    .isNotEqualTo(BatchMetrics.TICKER_REUSE_SKIP_NAME);
         }
     }
 

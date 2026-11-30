@@ -51,6 +51,8 @@ public class BatchMetrics {
     static final String SILENT_DROP_NAME = "aaa_collector_batch_silent_drops_total";
     static final String PARSE_REJECT_NAME = "aaa_collector_batch_parse_rejections_total";
     static final String TICKER_REUSE_SKIP_NAME = "aaa_collector_finra_ticker_reuse_skip_total";
+    static final String TICKER_REUSE_REVIEWED_SKIP_NAME =
+            "aaa_collector_finra_ticker_reuse_reviewed_skip_total";
     static final String INTEREST_GATE_SKIP_NAME = "aaa_collector_finra_interest_gate_skip_total";
 
     /** 모든 배치 시계열이 공유하는 라벨 키 (카디널리티: batch 값만 사용). */
@@ -82,6 +84,15 @@ public class BatchMetrics {
     @PostConstruct
     void initTickerReuseSkipCounter() {
         Counter.builder(TICKER_REUSE_SKIP_NAME).register(registry);
+    }
+
+    /**
+     * 판정 완료 종목의 상장일 게이트 제외 카운터를 0으로 사전 등록한다 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-009,
+     * AC-10 — 제외 0건이어도 0 시계열 노출). 알림 대상인 {@value #TICKER_REUSE_SKIP_NAME}과는 별개 시계열이다.
+     */
+    @PostConstruct
+    void initTickerReuseReviewedSkipCounter() {
+        Counter.builder(TICKER_REUSE_REVIEWED_SKIP_NAME).register(registry);
     }
 
     /**
@@ -218,6 +229,23 @@ public class BatchMetrics {
     public void recordTickerReuseSkips(long skips) {
         // Micrometer 등록은 멱등 — 동일 이름은 동일 카운터 반환(Spring·직접 생성 양쪽 안전, 제외 0이어도 0 시계열 보장).
         Counter counter = Counter.builder(TICKER_REUSE_SKIP_NAME).register(registry);
+        if (skips <= 0) {
+            return;
+        }
+        counter.increment(skips);
+    }
+
+    /**
+     * 운영자 판정 완료 종목(판정 상장일 = 현재 상장일)의 상장일 게이트 제외 행 수를 단일 누적 카운터로 기록한다
+     * (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-005,009, {@link
+     * #recordTickerReuseSkips(long)} 형판 — 라벨 없는 단일 지점 Counter). 이 시계열은 알림 규칙 대상이 아니다 — 판정되지 않은 종목의
+     * 제외만 기존 카운터로 집계해 알림이 발화하게 한다.
+     *
+     * @param skips 이번 {@code loadDate} 호출에서 판정 완료 종목의 게이트 제외 행 수(0 이하는 증가하지 않음)
+     */
+    public void recordTickerReuseReviewedSkips(long skips) {
+        // Micrometer 등록은 멱등 — 동일 이름은 동일 카운터 반환(Spring·직접 생성 양쪽 안전, 제외 0이어도 0 시계열 보장).
+        Counter counter = Counter.builder(TICKER_REUSE_REVIEWED_SKIP_NAME).register(registry);
         if (skips <= 0) {
             return;
         }
