@@ -11,6 +11,14 @@
   - 이 레포 최초의 `notifier_` 접두사 마이그레이션(기존 V1~V48은 전부 `collector_`/`analyzer_` 접두사) — [ADR-016](../../aaa-infra/docs/ADR/ADR-016-flyway-schema-migration.md) 결정 2의 중앙집중 Flyway 소유 구조에 따라 collector가 notifier분 DDL도 단독 소유
   - collector는 이 테이블에 대응하는 JPA 엔티티를 갖지 않음(Hibernate `ddl-auto=validate` 검증 범위 밖) — notifier가 직접 접근하고 collector 도메인 모델과 무관하기 때문
   - 라이브 NAS 배포 확인 완료(2026-09-29): `flyway_schema_history` version=49 success, `DESCRIBE notification_log` 16개 컬럼 전건 스펙 일치
+- 티커 재사용 신원 판정 결과의 종목 상태화 + 상장일 게이트 제외 집계 분리 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004, v1.83.0)
+  - `src/main/resources/db/migration/V51__collector_add_ticker_reuse_reviewed_listed_date_to_stocks.sql` — `stocks.ticker_reuse_reviewed_listed_date` (nullable DATE, 기본 NULL=미판정) 추가. 운영자가 CIK 런북 판정을 마친 시점의 `listed_date` 값을 root SQL로만 기록하며 애플리케이션은 쓰지 않음(`Stock.java` 매핑 `updatable = false`, `isTickerReuseReviewed()`는 판정 상장일과 현재 상장일이 non-null이고 같을 때만 true — 상장일이 바뀌면 자동 재개방)
+  - 신규 카운터 `aaa_collector_finra_ticker_reuse_reviewed_skip_total` (`BatchMetrics.java`) — 0 시계열부터 노출, 판정 완료 종목의 게이트 제외만 집계
+  - `FinraCdnDailyLoaderImpl.java`의 제외 집계를 판정 완료/미검토로 분리: 판정 완료 종목은 신규 카운터로, 미검토 종목(판정 상장일 NULL 또는 현재 상장일과 불일치)은 종전대로 기존 카운터로 집계. `FinraCdnDailyLoadOutcome.gateExcluded`는 두 값의 합계로 유지
+  - 변경 없음: 게이트의 적재 제외 동작, 기존 카운터 `aaa_collector_finra_ticker_reuse_skip_total`, aaa-infra 알림 규칙 `CollectorFinraTickerReuseSuspected`. 알림은 미검토 종목의 제외에만 발화하게 됨
+  - 운영 절차: CIK 런북 5단계 개정(판정 종료 시 `SET ticker_reuse_reviewed_listed_date = listed_date` 한 줄 root UPDATE + 확인 SELECT). 판정 상장일 설정이 틀리면 진짜 오염이 알림 없이 지나가므로 실행 시점 `listed_date`를 그대로 복사하는 형태만 사용
+  - 배포·이관 확인(2026-11-30): Release/Docker/Deploy 성공(태그 v1.83.0), NAS Flyway V51 적용, 기존 판정 6종목(COHR·SERV·SPCX·SNDK·DELL·COIN) 이관 UPDATE 영향 행수 6, 사후 SELECT `matched=1` 6행
+  - AC 집계: 15 PASS / 1 보류. AC-16(라이브 카운터 분기 확인)은 사용자 결정(D-6)으로 다음 자연 발생 게이트 제외 배치까지 보류(`DEFERRED-BY-DECISION`)하며 통과로 기록하지 않음. AC-13 중 `aaa-infra` 작업 트리 상태 확인(a)은 미검증
 
 ### Changed
 
