@@ -11,12 +11,12 @@ import static org.mockito.Mockito.verify;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
-import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -366,33 +366,51 @@ class BatchMetricsTest {
             "FINRA 판정 완료 종목 게이트 제외 카운터 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-009,012)")
     class TickerReuseReviewedSkip {
 
-        @Test
-        @DisplayName("AC-10: 기록 전 0 시계열(라벨 없음) → 0 전달 후 0 → 5 전달 후 5, 기존 카운터는 영향 없음")
-        void preRegisteredZeroThenAccumulates_existingCounterUntouched() {
-            // Arrange
-            SimpleMeterRegistry registry = new SimpleMeterRegistry();
-            BatchMetrics metrics =
+        private SimpleMeterRegistry registry;
+        private BatchMetrics metrics;
+
+        @BeforeEach
+        void setUpInitializedMetrics() {
+            registry = new SimpleMeterRegistry();
+            metrics =
                     new BatchMetrics(
                             registry,
                             Clock.systemDefaultZone(),
                             mock(BatchLastLoadRepository.class));
+            // 컨테이너가 빈 초기화 시점에 호출하는 두 진입점을 직접 호출 (Spring 컨텍스트 없이 재현)
             metrics.initTickerReuseSkipCounter();
             metrics.initTickerReuseReviewedSkipCounter();
+        }
 
-            // Act & Assert
+        @Test
+        @DisplayName("AC-10: 기록 전에도 라벨 없는 0 값 Counter 시계열이 존재한다")
+        void preRegistersUnlabeledZeroCounter() {
             Counter reviewed = registry.get(TICKER_REUSE_REVIEWED_SKIP).counter();
+
             assertThat(reviewed.getId().getTags()).isEmpty();
-            assertThat(reviewed.getId().getType()).isEqualTo(Meter.Type.COUNTER);
             assertThat(reviewed.count()).isEqualTo(0.0);
+        }
 
+        @Test
+        @DisplayName("AC-10: 0 전달 후에도 0, 이어서 5 전달 후 5다")
+        void zeroThenFiveAccumulates() {
             metrics.recordTickerReuseReviewedSkips(0);
-            assertThat(registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count()).isEqualTo(0.0);
-
+            double afterZero = registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count();
             metrics.recordTickerReuseReviewedSkips(5);
-            assertThat(registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count()).isEqualTo(5.0);
+            double afterFive = registry.get(TICKER_REUSE_REVIEWED_SKIP).counter().count();
 
-            assertThat(registry.get(TICKER_REUSE_SKIP).counter().count()).isEqualTo(0.0);
-            assertThat(registry.get(TICKER_REUSE_SKIP).counter().getId().getTags()).isEmpty();
+            assertThat(afterZero).isEqualTo(0.0);
+            assertThat(afterFive).isEqualTo(5.0);
+        }
+
+        @Test
+        @DisplayName("AC-10: 새 카운터 기록은 기존 카운터의 값·라벨 구성에 영향을 주지 않는다")
+        void reviewedRecordingDoesNotTouchExistingCounter() {
+            metrics.recordTickerReuseReviewedSkips(5);
+
+            Counter existing = registry.get(TICKER_REUSE_SKIP).counter();
+            assertThat(existing.count()).isEqualTo(0.0);
+            assertThat(existing.getId().getTags()).isEmpty();
         }
 
         @Test
