@@ -12,6 +12,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.backfill.CoveredFillResult;
 import com.aaa.collector.observability.BatchLastLoadRepository;
 import com.aaa.collector.observability.BatchMetrics;
@@ -28,6 +32,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -35,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -73,12 +79,18 @@ class FinraCdnDailyLoaderImplTest {
     }
 
     private static Stock stock(long id, String symbol, LocalDate listedDate) {
+        return stock(id, symbol, listedDate, null);
+    }
+
+    private static Stock stock(
+            long id, String symbol, LocalDate listedDate, LocalDate reviewedListedDate) {
         Stock stock =
                 Stock.builder()
                         .symbol(symbol)
                         .market(Market.NASDAQ)
                         .assetType(AssetType.STOCK)
                         .listedDate(listedDate)
+                        .tickerReuseReviewedListedDate(reviewedListedDate)
                         .build();
         ReflectionTestUtils.setField(stock, "id", id);
         return stock;
@@ -431,6 +443,252 @@ class FinraCdnDailyLoaderImplTest {
                     .isEqualTo(3.0);
             Meter meter = meterRegistry.get("aaa_collector_finra_ticker_reuse_skip_total").meter();
             assertThat(meter.getId().getType()).isEqualTo(Meter.Type.COUNTER);
+        }
+    }
+
+    // @MX:SPEC: SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+    @Nested
+    @DisplayName(
+            "게이트 제외 집계 분리 — 판정 완료 여부로 카운터 분기 (SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004 REQ-SSOR-005~010)")
+    class ReviewedGateExclusionSplit {
+
+        private static final LocalDate REVIEWED_LISTED_DATE = LocalDate.of(2024, 3, 8);
+        private static final LocalDate PRE_LISTING_DATE = LocalDate.of(2024, 1, 2);
+
+        /** 두 기록 메서드의 인자를 그대로 단언하기 위한 mock 계측(AC-05~09 검증 방법 — mock 인자 assert). */
+        private BatchMetrics mockMetrics;
+
+        private FinraCdnDailyLoaderImpl splitLoader;
+
+        @BeforeEach
+        void setUpSplitLoader() {
+            mockMetrics = mock(BatchMetrics.class);
+            splitLoader =
+                    new FinraCdnDailyLoaderImpl(parser, shortSaleOverseasRepository, mockMetrics);
+        }
+
+        private Stock reviewedStock(long id, String symbol) {
+            return stock(id, symbol, REVIEWED_LISTED_DATE, REVIEWED_LISTED_DATE);
+        }
+
+        private void verifyNoUpsert() {
+            verify(shortSaleOverseasRepository, never())
+                    .upsertDaily(
+                            anyLong(),
+                            any(),
+                            any(BigDecimal.class),
+                            any(BigDecimal.class),
+                            any(),
+                            any(),
+                            any());
+        }
+
+        @Test
+        @DisplayName("AC-05: 판정 완료 종목의 제외 → 새 카운터 1, 기존 카운터 0, upsert 미호출")
+        void reviewedStockExcluded_countsOnlyReviewedCounter() {
+            Map<String, Stock> symbolMap = symbolMap(reviewedStock(1L, "X"));
+            when(parser.parse("BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("X", 10, 100)), 0));
+
+            FinraCdnDailyLoadOutcome outcome =
+                    splitLoader.loadDate(PRE_LISTING_DATE, List.of("BODY"), symbolMap);
+
+            verifyNoUpsert();
+            assertThat(outcome.gateExcluded()).isEqualTo(1);
+            verify(mockMetrics).recordTickerReuseReviewedSkips(1);
+            verify(mockMetrics).recordTickerReuseSkips(0);
+        }
+
+        @Test
+        @DisplayName("AC-05(실 계측): 실제 BatchMetrics 경로에서도 새 카운터만 1 증가하고 기존 카운터는 0이다")
+        void reviewedStockExcluded_realRegistryIncrementsOnlyReviewedCounter() {
+            Map<String, Stock> symbolMap = symbolMap(reviewedStock(1L, "X"));
+            when(parser.parse("BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("X", 10, 100)), 0));
+
+            loader.loadDate(PRE_LISTING_DATE, List.of("BODY"), symbolMap);
+
+            assertThat(
+                            meterRegistry
+                                    .get("aaa_collector_finra_ticker_reuse_reviewed_skip_total")
+                                    .counter()
+                                    .count())
+                    .isEqualTo(1.0);
+            assertThat(
+                            meterRegistry
+                                    .get("aaa_collector_finra_ticker_reuse_skip_total")
+                                    .counter()
+                                    .count())
+                    .isEqualTo(0.0);
+        }
+
+        @Test
+        @DisplayName("AC-06: 판정 상장일 NULL 신규 종목의 제외 → 기존 카운터 1, 새 카운터 0")
+        void unreviewedNewStockExcluded_countsExistingCounter() {
+            Map<String, Stock> symbolMap =
+                    symbolMap(stock(1L, "Y", LocalDate.of(2025, 6, 1), null));
+            when(parser.parse("BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("Y", 10, 100)), 0));
+
+            splitLoader.loadDate(LocalDate.of(2025, 1, 2), List.of("BODY"), symbolMap);
+
+            verifyNoUpsert();
+            verify(mockMetrics).recordTickerReuseSkips(1);
+            verify(mockMetrics).recordTickerReuseReviewedSkips(0);
+        }
+
+        @Test
+        @DisplayName("AC-07: 판정 이후 상장일이 바뀐 종목의 제외 → 기존 카운터 1, 새 카운터 0(재개방)")
+        void listedDateChangedAfterReview_countsExistingCounter() {
+            Map<String, Stock> symbolMap =
+                    symbolMap(stock(1L, "Z", REVIEWED_LISTED_DATE, LocalDate.of(2024, 4, 18)));
+            when(parser.parse("BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("Z", 10, 100)), 0));
+
+            splitLoader.loadDate(PRE_LISTING_DATE, List.of("BODY"), symbolMap);
+
+            verifyNoUpsert();
+            verify(mockMetrics).recordTickerReuseSkips(1);
+            verify(mockMetrics).recordTickerReuseReviewedSkips(0);
+        }
+
+        @Test
+        @DisplayName("AC-08: 경계 당일·상장 이후·상장일 미상 행은 판정 여부와 무관하게 적재되고 두 카운터 인자는 모두 0이다")
+        void reviewStateDoesNotChangeLoading() {
+            // Arrange
+            Stock x = reviewedStock(1L, "X");
+            Stock w = stock(2L, "W", null, REVIEWED_LISTED_DATE);
+            LocalDate afterListing = LocalDate.of(2024, 5, 1);
+            LocalDate unknownListing = LocalDate.of(2020, 1, 2);
+            when(parser.parse("X-BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("X", 10, 100)), 0));
+            when(parser.parse("W-BODY"))
+                    .thenReturn(new ParsedFileResult(List.of(row("W", 10, 100)), 0));
+
+            // Act
+            FinraCdnDailyLoadOutcome onBoundary =
+                    splitLoader.loadDate(REVIEWED_LISTED_DATE, List.of("X-BODY"), symbolMap(x));
+            FinraCdnDailyLoadOutcome afterwards =
+                    splitLoader.loadDate(afterListing, List.of("X-BODY"), symbolMap(x));
+            FinraCdnDailyLoadOutcome ungated =
+                    splitLoader.loadDate(unknownListing, List.of("W-BODY"), symbolMap(w));
+
+            // Assert
+            verify(shortSaleOverseasRepository)
+                    .upsertDaily(
+                            eq(1L),
+                            eq(REVIEWED_LISTED_DATE),
+                            bd("10"),
+                            bd("100"),
+                            any(LocalDateTime.class),
+                            isNull(),
+                            isNull());
+            verify(shortSaleOverseasRepository)
+                    .upsertDaily(
+                            eq(1L),
+                            eq(afterListing),
+                            bd("10"),
+                            bd("100"),
+                            any(LocalDateTime.class),
+                            isNull(),
+                            isNull());
+            verify(shortSaleOverseasRepository)
+                    .upsertDaily(
+                            eq(2L),
+                            eq(unknownListing),
+                            bd("10"),
+                            bd("100"),
+                            any(LocalDateTime.class),
+                            isNull(),
+                            isNull());
+            assertThat(onBoundary.gateExcluded()).isZero();
+            assertThat(afterwards.gateExcluded()).isZero();
+            assertThat(ungated.gateExcluded()).isZero();
+            verify(mockMetrics, times(3)).recordTickerReuseSkips(0);
+            verify(mockMetrics, times(3)).recordTickerReuseReviewedSkips(0);
+        }
+
+        @Test
+        @DisplayName("AC-09: 판정 완료 2 + 미검토 1 + 미매칭 1 + 정상 1 → gateExcluded=3, 새 카운터 2, 기존 카운터 1")
+        void mixedFile_gateExcludedIsSumOfBothCounters() {
+            // Arrange — 로더는 심볼 단위로 합산 후 판정하므로 심볼당 하루 게이트 제외는 최대 1건이다
+            Map<String, Stock> symbolMap =
+                    symbolMap(
+                            reviewedStock(1L, "X1"),
+                            reviewedStock(2L, "X2"),
+                            stock(3L, "Y", REVIEWED_LISTED_DATE, null),
+                            stock(4L, "KEPT", LocalDate.of(2000, 1, 1), null));
+            when(parser.parse("BODY"))
+                    .thenReturn(
+                            new ParsedFileResult(
+                                    List.of(
+                                            row("X1", 1, 2),
+                                            row("X2", 3, 4),
+                                            row("Y", 5, 6),
+                                            row("UNMATCHED", 7, 8),
+                                            row("KEPT", 9, 10)),
+                                    0));
+
+            // Act
+            FinraCdnDailyLoadOutcome outcome =
+                    splitLoader.loadDate(PRE_LISTING_DATE, List.of("BODY"), symbolMap);
+
+            // Assert
+            assertThat(outcome.gateExcluded()).isEqualTo(3);
+            assertThat(outcome.unmatched()).isEqualTo(1);
+            assertThat(outcome.kept()).isEqualTo(1);
+            verify(mockMetrics).recordTickerReuseReviewedSkips(2);
+            verify(mockMetrics).recordTickerReuseSkips(1);
+        }
+
+        @Nested
+        @DisplayName("AC-11: 판정 완료 종목의 제외도 기존 로그 문구·필드를 그대로 남긴다 (REQ-SSOR-010)")
+        class GateExclusionLog {
+
+            private Logger loaderLogger;
+            private Level previousLevel;
+            private ListAppender<ILoggingEvent> listAppender;
+
+            @BeforeEach
+            void attachLogAppender() {
+                loaderLogger = (Logger) LoggerFactory.getLogger(FinraCdnDailyLoaderImpl.class);
+                previousLevel = loaderLogger.getLevel();
+                loaderLogger.setLevel(Level.INFO);
+                listAppender = new ListAppender<>();
+                listAppender.start();
+                loaderLogger.addAppender(listAppender);
+            }
+
+            @AfterEach
+            void detachLogAppender() {
+                loaderLogger.detachAppender(listAppender);
+                listAppender.stop();
+                loaderLogger.setLevel(previousLevel);
+            }
+
+            @Test
+            @DisplayName(
+                    "상장일 게이트 제외 — symbol=X, date=2024-01-02, listedDate=2024-03-08, stockId= 문구가 그대로 있다")
+            void reviewedStockExclusion_keepsExistingLogLine() {
+                Map<String, Stock> symbolMap = symbolMap(reviewedStock(1L, "X"));
+                when(parser.parse("BODY"))
+                        .thenReturn(new ParsedFileResult(List.of(row("X", 10, 100)), 0));
+
+                splitLoader.loadDate(PRE_LISTING_DATE, List.of("BODY"), symbolMap);
+
+                List<String> gateLogs =
+                        listAppender.list.stream()
+                                .filter(e -> e.getLevel() == Level.INFO)
+                                .map(ILoggingEvent::getFormattedMessage)
+                                .filter(m -> m.contains("상장일 게이트 제외"))
+                                .toList();
+                assertThat(gateLogs)
+                        .singleElement()
+                        .asString()
+                        .contains(
+                                "상장일 게이트 제외 — symbol=X, date=2024-01-02,"
+                                        + " listedDate=2024-03-08, stockId=");
+            }
         }
     }
 }

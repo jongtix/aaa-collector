@@ -31,6 +31,10 @@ import org.springframework.stereotype.Component;
  * 미상({@code null})이면 게이트를 적용하지 않고 무게이트 매칭임을 관측용으로 로깅한다. 이 클래스는 {@link FinraCdnCoveredGapFiller}(정방향
  * covered-gap walk)와 과거 방향 walk 양쪽에서 {@link FinraCdnDailyLoader} 인터페이스를 통해 공유되는 단일 지점이므로, 별도 배선 없이
  * 게이트가 두 경로 모두에 동일하게 관통된다(AC-17).
+ *
+ * <p>제외 집계 분리(SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004): 제외된 행은 종목이 운영자 판정 완료 상태({@link
+ * Stock#isTickerReuseReviewed()})이면 판정 완료 전용 카운터에, 아니면 알림 대상인 기존 티커 재사용 스킵 카운터에 집계한다. 적재 제외 여부와 제외
+ * 로그는 판정 상태와 무관하게 종전과 같다.
  */
 @Slf4j
 @Component
@@ -63,7 +67,8 @@ public class FinraCdnDailyLoaderImpl implements FinraCdnDailyLoader {
 
         int unmatched = 0;
         int kept = 0;
-        int gateExcluded = 0;
+        int reviewedExcluded = 0;
+        int unreviewedExcluded = 0;
         LocalDateTime now = LocalDateTime.now();
         for (Map.Entry<String, BigDecimal> entry : shortSums.entrySet()) {
             String symbol = entry.getKey();
@@ -73,14 +78,23 @@ public class FinraCdnDailyLoaderImpl implements FinraCdnDailyLoader {
                 continue;
             }
             if (isGatedOut(date, symbol, stock)) {
-                gateExcluded++;
+                // 적재 제외는 판정 여부와 무관하다 — 판정 상태는 어느 카운터에 셀지만 정한다(SPEC-COLLECTOR-SHORTSALE-OVERSEAS-004
+                // REQ-SSOR-005~007). 판정 완료 종목의 제외는 알림 대상이 아닌 전용 카운터로 분리한다.
+                if (stock.isTickerReuseReviewed()) {
+                    reviewedExcluded++;
+                } else {
+                    unreviewedExcluded++;
+                }
                 continue;
             }
             shortSaleOverseasRepository.upsertDaily(
                     stock.getId(), date, entry.getValue(), totalSums.get(symbol), now, null, null);
             kept++; // ON DUPLICATE KEY UPDATE 호출이 예외 없이 완료 = 저장 확정(§2.6 kept, 중복 삽입 시도 포함)
         }
-        batchMetrics.recordTickerReuseSkips(gateExcluded);
+        // 두 카운터 모두 조건 없이 기록한다(0이어도 호출 — 0 시계열 보장, REQ-SSOR-009/012).
+        batchMetrics.recordTickerReuseSkips(unreviewedExcluded);
+        batchMetrics.recordTickerReuseReviewedSkips(reviewedExcluded);
+        int gateExcluded = reviewedExcluded + unreviewedExcluded; // REQ-SSOR-008 — 합계 의미 유지
         return new FinraCdnDailyLoadOutcome(kept, raw, skipped, unmatched, gateExcluded);
     }
 
