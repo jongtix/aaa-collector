@@ -94,7 +94,8 @@ jobs:
 
       - name: Deploy collector
         # 컨테이너 헬스체크 통과까지 최대 3분 대기 (JVM cold start + healthcheck interval 포함)
-        run: docker compose --project-directory "$AAA_INFRA_DIR" up -d --wait --wait-timeout 180 collector
+        # --no-deps: 앱 배포가 redis·mysql 등 의존 서비스를 재생성하지 않게 한다(인프라 이미지 변경은 aaa-infra 소관).
+        run: docker compose --project-directory "$AAA_INFRA_DIR" up -d --no-deps --wait --wait-timeout 180 collector
 
       - name: Prune dangling images
         # 배포 성공 시에만 직전 latest 이미지(dangling) 정리. 롤백은 GHCR에서 다이제스트로 재-pull하므로 로컬 캐시와 무관.
@@ -110,7 +111,7 @@ jobs:
           echo "Rolling back to $PREV_DIGEST..."
           docker pull "$PREV_DIGEST"
           COLLECTOR_IMAGE="$PREV_DIGEST" \
-            docker compose --project-directory "$AAA_INFRA_DIR" up -d --wait --wait-timeout 180 collector
+            docker compose --project-directory "$AAA_INFRA_DIR" up -d --no-deps --wait --wait-timeout 180 collector
           echo "Rollback complete."
 
       - name: Notify on failure
