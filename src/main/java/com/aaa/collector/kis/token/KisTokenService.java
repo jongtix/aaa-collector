@@ -8,15 +8,9 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Lock;
@@ -234,62 +228,27 @@ public class KisTokenService {
     }
 
     /**
-     * 전체 계좌에 대해 {@code task}를 Virtual Thread executor로 병렬 수행한다.
+     * 전체 계좌에 대해 {@code task}를 병렬 수행한다({@link AllAccountsTaskRunner}에 위임).
      *
-     * <p>{@link #issueAllTokens()}와 {@link #issueAllApprovalKeys()}가 공유하는 병렬 오케스트레이션 골격이다. 개별 계좌 작업
-     * 실패는 흡수(경고 로그)하여 한 계좌 실패가 다른 계좌를 막지 않는다(부분 실패 허용, 전체 미실패). 인터럽트 수신 시 인터럽트 플래그를 복원하고 남은 결과 수집을
-     * 즉시 중단한다.
+     * <p>{@link #issueAllTokens()}와 {@link #issueAllApprovalKeys()}가 공유한다. 개별 계좌 작업 실패는 여기서 흡수(경고
+     * 로그)하여 한 계좌 실패가 다른 계좌를 막지 않는다(부분 실패 허용, 전체 미실패). 작업이 예외 없이 끝난 계좌만 성공으로 기록한다.
      *
      * @param label 로깅용 작업 이름
      * @param task 계좌별로 수행할 작업
      */
     private void runForAllAccounts(String label, Consumer<KisAccountCredential> task) {
-        log.info("전 계좌 {} 시작 — 계좌 수: {}", label, kisProperties.accounts().size());
-
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<Void>> futures = new ArrayList<>();
-
-            for (KisAccountCredential credential : kisProperties.accounts()) {
-                futures.add(
-                        executor.submit(
-                                () -> {
-                                    try {
-                                        task.accept(credential);
-                                        log.info("[{}] {} 성공", credential.alias(), label);
-                                    } catch (Exception e) {
-                                        log.warn("[{}] {} 실패", credential.alias(), label, e);
-                                    }
-                                    return null;
-                                }));
-            }
-
-            boolean interrupted = false;
-
-            for (Future<Void> future : futures) {
-                try {
-                    future.get();
-                } catch (ExecutionException e) {
-                    // Future 작업 내부에서 Exception을 잡으므로 여기 도달하면 예상치 못한 오류임
-                    // 작업 내부에서 이미 alias별 로그를 남겼으므로 여기서는 label + 타입만 기록
-                    Throwable cause = e.getCause();
-                    log.error(
-                            "[{}] 예상치 못한 미처리 예외 (Future에서 전파됨): exceptionType={}",
-                            label,
-                            cause != null ? cause.getClass().getName() : "null",
-                            cause);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    interrupted = true;
-                    break;
-                }
-            }
-
-            if (interrupted) {
-                log.warn("{} 중 인터럽트 수신 — 남은 계좌 결과 수집 중단", label);
-            } else {
-                log.info("전 계좌 {} 완료", label);
-            }
-        }
+        AllAccountsTaskRunner.run(
+                log,
+                label,
+                kisProperties.accounts(),
+                credential -> {
+                    try {
+                        task.accept(credential);
+                        log.info("[{}] {} 성공", credential.alias(), label);
+                    } catch (Exception e) {
+                        log.warn("[{}] {} 실패", credential.alias(), label, e);
+                    }
+                });
     }
 
     /**
