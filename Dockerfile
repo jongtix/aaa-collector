@@ -32,7 +32,9 @@ FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4e
 # 만료 게이트: AlpineOsPackageOverrideExpiryTest(src/test/.../arch/)가 REVIEW_BY(2026-12-09)까지
 # 미해소 시 ./gradlew test 실패, 그 전에 베이스 이미지가 리빌드되어 이 CVE들을 흡수했는지 확인한다 —
 # 흡수했다면 이 RUN 줄과 해당 테스트를 함께 삭제한다.
-RUN apk upgrade --no-cache openssl libcrypto3 libssl3 libexpat brotli-libs
+# 추가(CVE-2026-140044, 2026-12-03): busybox/busybox-binsh/ssl_client 1.37.0-r31(HIGH)이 v1.84.0 Trivy 게이트에서
+# 걸렸다. 최신 21-jre-alpine digest도 r31을 담고 있고, Alpine 3.24 저장소에는 수정판 1.37.0-r32가 배포돼 있다.
+RUN apk upgrade --no-cache openssl libcrypto3 libssl3 libexpat brotli-libs busybox busybox-binsh ssl_client
 
 # 비루트 유저 생성 + 로그 디렉토리 준비 (read_only 컨테이너에서 collector 유저 쓰기 권한 보장)
 RUN addgroup -S -g 1004 collector && adduser -S -u 1004 collector -G collector \
