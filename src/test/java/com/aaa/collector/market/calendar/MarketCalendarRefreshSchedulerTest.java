@@ -40,8 +40,8 @@ class MarketCalendarRefreshSchedulerTest {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
-    // 2026-07-20(월) 08:10 KST
-    private static final Instant REFRESH_INSTANT = Instant.parse("2026-07-19T23:10:00Z");
+    // 2026-07-20(월) 08:15 KST — 갱신 cron 발화 시각
+    private static final Instant REFRESH_INSTANT = Instant.parse("2026-07-19T23:15:00Z");
     private static final LocalDate TODAY = LocalDate.of(2026, 7, 20);
 
     @Mock private MarketCalendarRepository marketCalendarRepository;
@@ -286,8 +286,8 @@ class MarketCalendarRefreshSchedulerTest {
         @Test
         @DisplayName("연도 경계를 넘는 창(EC-5) — 12월 말 갱신도 정확히 계산한다")
         void yearBoundary_computesAcrossYearsCorrectly() {
-            // Arrange — 2026-12-28(월) 08:10 KST, today+20 = 2027-01-17로 연도 경계를 넘는다
-            Instant yearEndInstant = Instant.parse("2026-12-27T23:10:00Z");
+            // Arrange — 2026-12-28(월) 08:15 KST, today+20 = 2027-01-17로 연도 경계를 넘는다
+            Instant yearEndInstant = Instant.parse("2026-12-27T23:15:00Z");
             LocalDate yearEndToday = LocalDate.of(2026, 12, 28);
             LocalDate yesterday = yearEndToday.minusDays(1);
             when(marketCalendarRepository.findByCalendarCodeAndCalDateBetween(
@@ -356,6 +356,13 @@ class MarketCalendarRefreshSchedulerTest {
             assertThat(scheduled.cron()).isEqualTo(MarketCalendarRefreshScheduler.REFRESH_CRON);
             assertThat(scheduled.fixedDelay()).isEqualTo(-1L);
             assertThat(scheduled.fixedRate()).isEqualTo(-1L);
+        }
+
+        @Test
+        @DisplayName(
+                "갱신 cron은 매일 08:15 KST('0 15 8 * * *')다 (SPEC-COLLECTOR-TOKEN-002 AC-TOKEN2-003)")
+        void refreshCron_isDaily0815() {
+            assertThat(MarketCalendarRefreshScheduler.REFRESH_CRON).isEqualTo("0 15 8 * * *");
         }
     }
 }

@@ -29,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.scheduling.annotation.Scheduled;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName(
@@ -37,8 +38,8 @@ import org.springframework.dao.QueryTimeoutException;
 class MarketSessionGateRefresherTest {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
-    // 2026-06-19 08:10 KST (refresh cron 시각 전후) — 평일
-    private static final Instant REFRESH_INSTANT = Instant.parse("2026-06-18T23:10:00Z");
+    // 2026-06-19 08:20 KST (refresh cron 발화 시각) — 평일
+    private static final Instant REFRESH_INSTANT = Instant.parse("2026-06-18T23:20:00Z");
 
     @Mock private MarketCalendarRepository marketCalendarRepository;
     @Mock private MarketSessionGate gate;
@@ -266,6 +267,24 @@ class MarketSessionGateRefresherTest {
 
             Gauge g = registry.get(MarketSessionGate.GATE_LAST_UPDATE_NAME).gauge();
             assertThat(g.value()).isEqualTo(0.0);
+        }
+    }
+
+    @Nested
+    @DisplayName("cron 스케줄 (SPEC-COLLECTOR-TOKEN-002 AC-TOKEN2-003)")
+    class CronSchedule {
+
+        @Test
+        @DisplayName("갱신 cron은 매일 08:20 KST('0 20 8 * * *')이고 refresh()가 이 상수를 Asia/Seoul로 사용한다")
+        void refreshCron_isDaily0820() throws NoSuchMethodException {
+            Scheduled scheduled =
+                    MarketSessionGateRefresher.class
+                            .getMethod("refresh")
+                            .getAnnotation(Scheduled.class);
+
+            assertThat(MarketSessionGateRefresher.REFRESH_CRON).isEqualTo("0 20 8 * * *");
+            assertThat(scheduled.cron()).isEqualTo(MarketSessionGateRefresher.REFRESH_CRON);
+            assertThat(scheduled.zone()).isEqualTo("Asia/Seoul");
         }
     }
 }
