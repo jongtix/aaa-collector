@@ -21,8 +21,9 @@ import org.springframework.stereotype.Component;
  * </ul>
  *
  * <p>카디널리티 가드(REQ-OBSV-012): 라벨은 국내 구독 종목(ADR-003 물리 상한 102종목)으로만 생성되며, {@code market} 라벨은 항상
- * {@code domestic} 고정이다 — 해외 종목 라벨을 생성하지 않는다. 호출자는 {@link KisTickPublisher}의 단일 발행 지점에서 국내 틱일 때만
- * {@link #recordDomesticTick(String)}을 호출한다.
+ * {@code domestic} 고정이다 — 해외 종목 라벨을 생성하지 않는다. 호출자는 {@link
+ * com.aaa.collector.kis.websocket.KisTickPublisher}의 단일 발행 지점에서 국내 틱일 때만 {@link
+ * #recordDomesticTick(String)}을 호출한다.
  *
  * <p>last-seen gauge는 무수신=stale 외부 판정의 기반이다(REQ-OBSV-013): 틱이 끊기면 gauge 값이 더 이상 갱신되지 않아 외부 판정기가 경과를
  * 평가할 수 있다.

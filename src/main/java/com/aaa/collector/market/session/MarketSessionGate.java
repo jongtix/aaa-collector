@@ -30,7 +30,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@value #GATE_LAST_UPDATE_NAME} — 마지막 성공 갱신 시각 (KST epoch 초, 0=미갱신)
  * </ul>
  *
- * <h3>게이트 판정 의미론</h3>
+ * <h2>게이트 판정 의미론</h2>
  *
  * <ul>
  *   <li><b>부팅 후 미설정(boot-unset)</b>: 캘린더 미로드 상태에서는 {@link KisMarketSchedule#isDomesticOpen} 결과만으로

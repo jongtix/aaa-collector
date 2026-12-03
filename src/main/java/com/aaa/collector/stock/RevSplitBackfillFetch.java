@@ -15,8 +15,8 @@ import java.util.List;
  * <ul>
  *   <li>{@code rawRowCount}: KIS {@code output1} 원본 응답 행수(degenerate skip 적용 <b>전</b>). 그룹 A 종료 판정
  *       입력 — degenerate가 섞여도 입력에 따라 일의적으로 결정된다(REQ-BACKFILL-099/099a).
- *   <li>{@code validRows}: degenerate skip(`af<=0 OR bf<=0 OR af==bf`)을 통과해 실제 적재되는 엔티티. {@code
- *       validRows.size()}는 종료 판정과 분리된 저장 행수다.
+ *   <li>{@code validRows}: degenerate skip({@code af<=0 OR bf<=0 OR af==bf})을 통과해 실제 적재되는 엔티티.
+ *       {@code validRows.size()}는 종료 판정과 분리된 저장 행수다.
  * </ul>
  *
  * <p>{@code corporate_events}는 종목당 이벤트 ≪ 100이라 {@code rawRowCount}·{@code validRows.size()} 모두 100건

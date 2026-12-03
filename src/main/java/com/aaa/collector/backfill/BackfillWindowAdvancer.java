@@ -105,7 +105,8 @@ public final class BackfillWindowAdvancer {
      * (REQ-BACKFILL-174). GROUP_B per-window lookback 값(short_sale 90 / investor_trend 45 /
      * credit_balance 45)은 각 수집 서비스의 {@code BACKFILL_LOOKBACK_CALENDAR_DAYS} 상수와 동일하게 미러링한다 — 값을
      * 재정의하지 않는다. {@code backfill} 패키지가 {@code stock.supply} 패키지에 의존하는 역방향을 피하기 위해(기존 아키텍처: {@code
-     * stock} → {@code backfill} 단방향, {@link BackfillWindowExecutor} 클래스 Javadoc 참조) 상수를 참조가 아닌 값으로
+     * stock} → {@code backfill} 단방향, {@link
+     * com.aaa.collector.stock.backfill.BackfillWindowExecutor} 클래스 Javadoc 참조) 상수를 참조가 아닌 값으로
      * 미러링한다.
      *
      * @param dataTable 대상 GROUP_B data_table (short_sale_domestic / investor_trend /

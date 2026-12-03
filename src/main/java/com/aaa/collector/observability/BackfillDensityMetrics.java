@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 /**
  * 과거 데이터 밀도 게이지 계측 (SPEC-COLLECTOR-BACKFILL-010 REQ-BACKFILL-154/-155/-156, Axis 3).
  *
- * <p>{@link CoverageRefresher}가 시장별 일1회 cron에서 계산한 두 값을 노출한다:
+ * <p>{@link com.aaa.collector.market.session.CoverageRefresher}가 시장별 일1회 cron에서 계산한 두 값을 노출한다:
  *
  * <ul>
  *   <li>{@value #BELOW_FLOOR_NAME}(게이지 A) — 신뢰 가능한 하한(trusted floor) 존재 종목 중 {@code MIN(trade_date)

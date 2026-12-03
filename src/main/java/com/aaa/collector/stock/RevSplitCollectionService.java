@@ -243,8 +243,8 @@ public class RevSplitCollectionService {
      *
      * <p>{@code MANDATORY} 전파 — 활성 트랜잭션 없이 호출 시 {@code IllegalTransactionStateException}이 발생한다.
      * 트랜잭션은 {@code BackfillWindowExecutor.routePersist}가 소유하며 이 메서드는 그 경계 안에서 호출된다 ({@link
-     * DomesticDailyOhlcvCollectionService#persistWindow} 동일 패턴). {@link
-     * CorporateEventInserter#insertBatch}(Tier-1 INSERT IGNORE, ON DUPLICATE KEY UPDATE 금지,
+     * com.aaa.collector.stock.daily.DomesticDailyOhlcvCollectionService#persistWindow} 동일 패턴).
+     * {@link CorporateEventInserter#insertBatch}(Tier-1 INSERT IGNORE, ON DUPLICATE KEY UPDATE 금지,
      * REQ-BACKFILL-098)로 멱등 적재한다.
      *
      * <p>종료 판정 입력 {@link BackfillWindowResult#rawRowCount()}는 {@code rawRowCount}(KIS 원본 응답 행수,

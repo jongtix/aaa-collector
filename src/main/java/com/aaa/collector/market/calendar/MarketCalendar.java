@@ -41,12 +41,12 @@ public class MarketCalendar extends BaseEntity {
         this.source = source;
     }
 
-    /** {@link MarketCalendarId#getCalendarCode()} 편의 접근자. */
+    /** {@link MarketCalendarId#calendarCode} 편의 접근자. */
     public CalendarCode getCalendarCode() {
         return id.getCalendarCode();
     }
 
-    /** {@link MarketCalendarId#getCalDate()} 편의 접근자. */
+    /** {@link MarketCalendarId#calDate} 편의 접근자. */
     public LocalDate getCalDate() {
         return id.getCalDate();
     }

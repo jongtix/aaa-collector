@@ -58,8 +58,8 @@ import java.util.Set;
  *
  * <p><b>kept/raw 구조적 한계</b> — daily_ohlcv만 {@link BackfillWindowResult#rawRowCount()}가 실측 원본 응답 행수와
  * 독립적이다. investor_trend·credit_balance·short_sale_domestic은 {@link BackfillWindowResult}의 2-인자 생성자로
- * {@code rawRowCount := rowCount}가 항상 성립해(§2.6 실측), 이 3개 테이블에서는 REQ-CVR-031(raw>0 && kept==0
- * anomaly) 분기가 구조적으로 도달 불가능하다 — 검증 로직 결함이 아니라 원본 서비스가 raw/kept를 애초에 구분해 노출하지 않기 때문이다.
+ * {@code rawRowCount := rowCount}가 항상 성립해(§2.6 실측), 이 3개 테이블에서는 REQ-CVR-031({@code raw>0 &&
+ * kept==0} anomaly) 분기가 구조적으로 도달 불가능하다 — 검증 로직 결함이 아니라 원본 서비스가 raw/kept를 애초에 구분해 노출하지 않기 때문이다.
  *
  * <p><b>앞단 도달 검증(REQ-CVR-076, 심층 방어, TASK-012)</b> — {@link
  * BackfillWindowResult#oldestTradeDate()}(각 수집 서비스의 {@code fetchWindow}/{@code persistWindow} 경로가

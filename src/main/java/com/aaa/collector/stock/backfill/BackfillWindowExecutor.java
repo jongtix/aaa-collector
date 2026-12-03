@@ -377,12 +377,13 @@ public class BackfillWindowExecutor {
     /**
      * [T7] 트랜잭션 소유 persist 단계 — INSERT + status UPDATE를 원자적으로 수행한다 (REQ-TXB-030, AC-1).
      *
-     * <p>{@code fetchDto} 타입에 따라 서비스의 {@code persistWindow}로 라우팅한 뒤, 동일 트랜잭션에서 {@link
-     * BackfillStatusRepository#updateProgress}를 호출하여 부분 커밋을 방지한다(REQ-BACKFILL-011).
+     * <p>{@code envelope.serviceFetch()} 타입에 따라 서비스의 {@code persistWindow}로 라우팅한 뒤, 동일 트랜잭션에서 관리 상태
+     * 엔티티를 {@link BackfillStatus#advance} 또는 {@link BackfillStatus#fail}로 갱신하여(dirty checking) 부분
+     * 커밋을 방지한다(REQ-BACKFILL-011).
      *
      * @param status 처리할 BackfillStatus 항목 (원본, resolvedStatus 아님)
      * @param stock 대상 종목 엔티티
-     * @param fetchDto {@link #fetchWindow}가 반환한 서비스별 fetch DTO
+     * @param envelope {@link #fetchWindow}가 반환한 fetch 결과 봉투(서비스별 fetch DTO 포함)
      * @return 윈도우 수집 결과 (rowCount, oldestTradeDate)
      */
     // @MX:ANCHOR: [AUTO] tx 소유 persist 진입점 — INSERT+UPDATE 원자성 경계

@@ -5,7 +5,7 @@ package com.aaa.collector.stock.enums;
  *
  * <p>개별 주식: KOSPI, KOSDAQ, NYSE, NASDAQ, AMEX
  *
- * <p>지수 종목 (코스피지수, S&P500 등 관심 종목에 포함되는 지수): KRX, US
+ * <p>지수 종목 (코스피지수, S&amp;P500 등 관심 종목에 포함되는 지수): KRX, US
  */
 public enum Market {
     /** 한국거래소 유가증권시장 */
@@ -20,7 +20,7 @@ public enum Market {
     AMEX,
     /** 한국 지수 종목 전용 (코스피지수, 코스닥지수 등) */
     KRX,
-    /** 미국 지수 종목 전용 (S&P500, 나스닥지수 등) */
+    /** 미국 지수 종목 전용 (S&amp;P500, 나스닥지수 등) */
     US;
 
     /**

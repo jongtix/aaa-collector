@@ -29,14 +29,14 @@ import org.springframework.web.client.RestClientException;
  * 게이트({@code MarketSessionGate}/{@code UsMarketSessionGate})가 판정에 사용하는 유효 범위(TASK-007/008, KRX
  * 오늘-14~오늘+20, NYSE 현재+다음 연도)와는 완전히 별개 개념이다 — 두 개념을 혼동하지 않는다(D10).
  *
- * <h3>KRX (REQ-CAL-010/-012/-013/-014/-015/-016/-017)</h3>
+ * <h2>KRX (REQ-CAL-010/-012/-013/-014/-015/-016/-017)</h2>
  *
  * <p>평시(마지막 연속 커버일이 어제 이상)에는 {@code today-3} 기준 단일 호출로 24일치를 갱신한다("평시 1콜"). 갭이 존재하면 순차 전체-호출 체이닝(각
  * 호출 최대 반환일+1을 다음 기준일로 사용)으로 메우되, 유한 상한({@value #GAP_HEALING_HORIZON_DAYS}일)을 초과하는 공백은 자동으로 메우지 않고
  * 경보만 발생시킨다(REQ-CAL-014). KIS 응답의 첫 {@code bass_dt}가 요청한 기준일과 다르면(침묵 정규화 등) 그 응답은 반영하지 않고 경보를
  * 발생시킨다(REQ-CAL-015/-016).
  *
- * <h3>NYSE (REQ-CAL-011)</h3>
+ * <h2>NYSE (REQ-CAL-011)</h2>
  *
  * <p>{@link NyseHolidayAlgorithm}으로 순수 계산하여 upsert한다 — 외부 API 호출 없음.
  */

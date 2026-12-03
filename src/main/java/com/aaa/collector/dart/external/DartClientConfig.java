@@ -10,7 +10,8 @@ import org.springframework.web.client.RestClient;
 /**
  * OpenDART API 전용 HTTP 클라이언트 빈 설정 (SPEC-COLLECTOR-DART-001).
  *
- * <p>KIS 게이트를 경유하지 않는 독립 빈이다. {@link MarketIndicatorClientConfig} 패턴 준용.
+ * <p>KIS 게이트를 경유하지 않는 독립 빈이다. {@link
+ * com.aaa.collector.market.indicator.MarketIndicatorClientConfig} 패턴 준용.
  */
 @Configuration
 public class DartClientConfig {

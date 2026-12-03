@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
  *
  * <p>{@value #COVERAGE_NAME}{@code {series}} — §3 사전에서 커버리지=ACTIVE로 표시된 시리즈(daily-ohlcv-krx/us)에 한해
  * 일1회 (deadline 직후) 계산된 커버리지 비율을 노출한다. 계측 자체는 임의 {@link WatermarkSeries}를 받되, 실제로 값이 설정되는 시리즈는
- * {@link CoverageRefresher}가 결정한다 — 사전 외 시리즈에도 게이지 등록이 가능하나 §3에서 커버리지 대상은 2종으로 한정된다(CR-02, 미검증 밀도
- * 시리즈 커버리지 룰 생성 금지).
+ * {@link com.aaa.collector.market.session.CoverageRefresher}가 결정한다 — 사전 외 시리즈에도 게이지 등록이 가능하나 §3에서
+ * 커버리지 대상은 2종으로 한정된다(CR-02, 미검증 밀도 시리즈 커버리지 룰 생성 금지).
  *
  * <p>일1회 held 게이지라 재시작 시 실제 값을 잃고 스크랩 부재/0으로 리셋되면 vmalert가 조건 해소로 오판한다. 이를 막기 위해 (1) 부팅 직후 두
  * 시장(KRX/US) 라벨을 0.0으로 pre-register하고({@link #initGauges}, {@link BackfillDensityMetrics}와 동일 목적),

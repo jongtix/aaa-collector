@@ -15,8 +15,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>이 클래스가 SPEC의 핵심 불변식 — {@code [last_collected_date, covered_until_date]} 구간이 빈틈없이 연속
  * 커버됨(REQ-CVR-003) — 을 실제로 지키는 지점이다. {@link #executeStep(BackfillStatus, CoveredGapFiller,
- * LocalDate)}는 데이터 저장({@link CoveredGapFiller#persistStep(LocalDate)})과 {@code covered_until_date}
- * 전진을 같은 트랜잭션에서 원자적으로 커밋한다 — 저장은 성공했는데 전진이 유실되거나, 반대로 저장 없이 전진만 커밋되는 상태는 발생하지 않는다.
+ * LocalDate, CoveredCalendarDomain)}는 데이터 저장({@link CoveredGapFiller#persistStep(LocalDate)})과
+ * {@code covered_until_date} 전진을 같은 트랜잭션에서 원자적으로 커밋한다 — 저장은 성공했는데 전진이 유실되거나, 반대로 저장 없이 전진만 커밋되는 상태는
+ * 발생하지 않는다.
  */
 // @MX:ANCHOR: [AUTO] 정방향 갭 walk 증분 커밋 + 조건부 스탬프 — TASK-005~008 소스별 필러가 공통 재사용하는 단일 진입점
 // @MX:REASON: SPEC-COLLECTOR-BACKFILL-011 REQ-CVR-003/012/020/021/030/031 — 데이터

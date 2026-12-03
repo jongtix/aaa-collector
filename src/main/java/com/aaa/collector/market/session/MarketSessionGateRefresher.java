@@ -33,12 +33,12 @@ import org.springframework.stereotype.Component;
  * 호출·응답 검증·갭 치유는 {@code MarketCalendarRefreshScheduler}(테이블 신선도 전용)가 전담하고, 이 클래스는 그 결과가 반영된 {@code
  * market_calendar} 테이블을 리포지토리로 조회해 게이트 캐시만 갱신한다.
  *
- * <h3>실패 격리(REQ-OBSV-033)</h3>
+ * <h2>실패 격리(REQ-OBSV-033)</h2>
  *
  * 리포지토리 조회 실패 시 {@link MarketSessionGate#updateCalendar(Map)}을 호출하지 않아 이전 캐시를 유지한다. last-update도
  * 갱신하지 않아 외부 판정기가 게이트 stale을 독립적으로 감지할 수 있다(REQ-OBSV-046).
  *
- * <h3>cron 선택 (REQ-CAL-017)</h3>
+ * <h2>cron 선택 (REQ-CAL-017)</h2>
  *
  * {@value #REFRESH_CRON} — 매일 08:20 KST(장 전, 주말 포함). {@code fixedDelay}/{@code fixedRate}
  * 미사용(ADR-008 Virtual Threads 버그).

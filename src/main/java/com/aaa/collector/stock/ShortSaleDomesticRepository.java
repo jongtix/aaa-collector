@@ -141,7 +141,7 @@ public interface ShortSaleDomesticRepository extends JpaRepository<ShortSaleDome
      * REQ-SSVC-002, -036).
      *
      * <p>단일 행을 대상으로 하는 단일 UPDATE 문이므로 세 컬럼의 쓰기는 DB 엔진 수준에서 원자적이다(AC-1). {@code ON DUPLICATE KEY
-     * UPDATE}가 아닌 평이한 {@code UPDATE ... WHERE}를 사용해(REQ-SSVC-061) {@link
+     * UPDATE}가 아닌 평이한 {@code UPDATE ... WHERE}를 사용해(REQ-SSVC-061) {@code
      * com.aaa.collector.arch.Tier1InsertIgnoreGuardTest}의 {@code TIER2_TABLE_ALLOWLIST}(4개)를 무수정으로
      * 유지한다(AC-18) — {@code short_sale_domestic}은 M1에서 {@code DbGrantVerifier.TIER2_TABLES}에 이미
      * 편입됐다.
@@ -238,7 +238,7 @@ public interface ShortSaleDomesticRepository extends JpaRepository<ShortSaleDome
      * AcmlVolReconciliationGuard} 3분기 판정을 거치지 않고 TR04 라이브 재조회 값을 그대로 채택한다(Track 1과의 차이점).
      *
      * <p>M1이 편입한 Tier-2 UPDATE 경로를 재사용한다 — 별도 GRANT 불요(REQ-T0R-021). {@code ON DUPLICATE KEY
-     * UPDATE}가 아닌 평이한 {@code UPDATE ... WHERE}를 사용해(REQ-SSVC-061과 동일 근거) {@link
+     * UPDATE}가 아닌 평이한 {@code UPDATE ... WHERE}를 사용해(REQ-SSVC-061과 동일 근거) {@code
      * com.aaa.collector.arch.Tier1InsertIgnoreGuardTest}의 {@code TIER2_TABLE_ALLOWLIST}를 무수정으로
      * 유지한다.
      *

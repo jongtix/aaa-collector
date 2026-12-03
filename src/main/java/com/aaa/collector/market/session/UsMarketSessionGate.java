@@ -34,7 +34,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@value #US_MARKET_HOLIDAY_COUNT_NAME} — 로드된 NYSE 휴장일 수
  * </ul>
  *
- * <h3>휴장일 백엔드 (SPEC-COLLECTOR-CALENDAR-001 TASK-008, REQ-CAL-018/-030/-031/-037)</h3>
+ * <h2>휴장일 백엔드 (SPEC-COLLECTOR-CALENDAR-001 TASK-008, REQ-CAL-018/-030/-031/-037)</h2>
  *
  * <p>{@code market_calendar}(NYSE) 테이블에서 게이트 유효 범위(REQ-CAL-037 — <b>현재 연도 + 다음 연도</b>, 롤링 일수 개념이
  * 아님)를 재조회하여 관측 휴장일 Set을 구성한다. 이 범위는 기존 {@link #init()}이 알고리즘으로 직접 계산해온 것과 정확히 같다 — 실제 계산(NYSE 표준
@@ -42,9 +42,9 @@ import org.springframework.stereotype.Component;
  * NyseHolidayAlgorithm}으로 추출됐고, 그 결과를 채우는 것은 일일 갱신 배치({@code MarketCalendarRefreshScheduler},
  * TASK-006)의 책임이다. 요일(토·일) 기반 주말 판정은 이 범위와 무관하게 항상 순수 계산으로 정확하다(D10 — 테이블 백엔드 전환의 영향을 받지 않음).
  *
- * <h3>fail-open 정책</h3>
+ * <h2>fail-open 정책</h2>
  *
- * <p>{@link #init()} 미완료(또는 실패) 시 {@link #observedHolidays}는 빈 Set이며, {@link
+ * <p>{@link #init()} 미완료(또는 실패) 시 {@link #observedHolidaysRef}가 담은 Set은 비어 있으며, {@link
  * #isOpenDay(LocalDate)}은 {@code true}를 반환한다(REQ-007). 수집 억제 방향 오류(false negative) 방지.
  */
 // @MX:ANCHOR: [AUTO] 미국 시장 세션 게이트 — 해외 배치 3종 + WS 복구 스케줄러에서 fan_in >= 3

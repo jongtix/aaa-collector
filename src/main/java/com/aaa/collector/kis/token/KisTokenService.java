@@ -89,8 +89,9 @@ public class KisTokenService {
     /**
      * 단일 계좌에 대해 토큰을 발급한다.
      *
-     * <p>계좌별 {@link Lock}으로 동시 발급을 방지하며, 실패 시 {@link ExponentialBackoff} 지연 후 최대 {@value
-     * MAX_ATTEMPTS}회 재시도한다. 모든 시도가 실패하면 안전 모드에 진입하고 {@link KisTokenIssueException}을 던진다.
+     * <p>계좌별 {@link Lock}으로 동시 발급을 방지하며, 실패 시 {@link
+     * com.aaa.collector.common.retry.ExponentialBackoff} 지연 후 최대 {@value MAX_ATTEMPTS}회 재시도한다. 모든
+     * 시도가 실패하면 안전 모드에 진입하고 {@link KisTokenIssueException}을 던진다.
      *
      * <p><b>Double-checked locking:</b> 다수 스레드가 동시에 캐시 미스를 감지하고 이 메서드에 진입할 수 있다. 락 획득 후 Redis를
      * 재확인하여, 선행 스레드가 이미 토큰을 발급·저장했다면 KIS API를 호출하지 않고 캐시된 토큰을 즉시 반환한다.

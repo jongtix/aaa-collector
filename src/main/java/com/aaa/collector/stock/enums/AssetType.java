@@ -10,6 +10,6 @@ public enum AssetType {
     ETN,
     /** 원자재 현물 (금현물 등) */
     COMMODITY,
-    /** 지수 (코스피지수, S&P500 등) */
+    /** 지수 (코스피지수, S&amp;P500 등) */
     INDEX
 }
