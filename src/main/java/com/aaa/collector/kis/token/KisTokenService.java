@@ -26,7 +26,15 @@ import org.springframework.stereotype.Service;
  * <p>계좌별 {@link Lock}으로 동시 발급을 방지하고, 지수 백오프 재시도를 수행한다. 최종 실패 시 {@link SafeModeManager}에 안전 모드 진입을
  * 위임한다.
  *
- * <p>토큰은 Redis에 저장되며, {@link #getValidToken(String)}은 캐시 히트 시 API를 호출하지 않는 Lazy 갱신 방식으로 동작한다.
+ * <p>토큰은 Redis에 저장되며, 두 발급 경로를 병행한다(SPEC-COLLECTOR-TOKEN-002).
+ *
+ * <ul>
+ *   <li>강제 발급({@link #issueAllTokens()}·{@link #forceIssueOne(KisAccountCredential)}) — 토큰 스케줄러가 매일
+ *       08:10 KST에 호출하며, 캐시 유무와 무관하게 KIS를 호출해 응답 토큰으로 캐시를 덮어쓴다.
+ *   <li>지연 발급({@link #getValidToken(String)}) — 캐시가 있으면 KIS를 호출하지 않고, 없을 때만 계좌 잠금 아래에서 발급한다.
+ * </ul>
+ *
+ * <p>캐시 수명은 응답 만료시각 −5분이다(0 이하이면 1시간).
  */
 @Slf4j
 @Service
@@ -275,25 +283,24 @@ public class KisTokenService {
     }
 
     /**
-     * 전체 계좌에 대해 병렬로 REST access_token을 사전(eager) 발급한다 (REQ-WLSYNC-100,101,103).
+     * 전체 계좌에 대해 병렬로 REST access_token을 강제 발급한다(SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-006).
      *
-     * <p>{@link #issueAllApprovalKeys()}와 동형 패턴이다. Virtual Thread executor로 5계좌를 병렬 제출하며, 각 작업은
-     * {@link #issueOne(KisAccountCredential)}을 호출한다(계좌별 Lock + 3회 재시도 + 최종 실패 시 {@link
-     * SafeModeManager#enter} 자동 호출). 개별 계좌 발급 실패는 작업 내부에서 흡수(경고 로그)하여 한 계좌 실패가 다른 계좌를 막지 않는다(부분 실패
-     * 허용, 전체 미실패). 인터럽트 수신 시 인터럽트 플래그를 복원하고 남은 결과 수집을 즉시 중단한다.
+     * <p>캐시에 토큰이 있어도 계좌마다 KIS 발급 API를 호출하고, 응답 토큰으로 캐시를 덮어쓴다. 계좌별 작업은 {@link
+     * #forceIssueOne(KisAccountCredential)}이 맡으며(지연 발급과 같은 계좌 잠금 + 3회 재시도), 직전 캐시와의 비교
+     * 결과(없음/같음/다름)를 로그로 남긴다. KIS가 직전과 같은 토큰을 돌려줘도 성공이다.
      *
-     * <p>발급/재시도/SafeMode 기록 로직은 모두 {@link #issueOne(KisAccountCredential)}에 위임하며 이 메서드는 병렬 오케스트레이션만
-     * 담당한다(SPEC-COLLECTOR-TOKEN-001 REQ-TOKEN-002 supersede — §1.4).
+     * <p>재시도 소진 시 정책 B를 따른다 — 실패 확정 시점에 해당 계좌 캐시에 토큰이 있으면 그 토큰을 유지하고 SafeMode에 진입하지 않으며, 없으면
+     * SafeMode에 진입한다. 응답 검증 실패·잠금 타임아웃·인터럽트는 재시도 소진이 아니므로 SafeMode에 진입하지 않는다. 개별 계좌 실패는 흡수(경고 로그)하여
+     * 다른 계좌를 막지 않는다(부분 실패 허용).
      *
-     * <p>SPEC-COLLECTOR-SAFEMODE-001 이후 {@code KisTokenScheduler.refreshTokens()}(평일)와 {@code
-     * refreshWeekendTokens()}(주말, 신규) 양쪽에서 호출되는 무조건 발급의 access_token 축을 담당한다(REQ-SAFEMODE-009~011).
-     * SafeMode 활성 여부와 무관하게 발급을 시도하는 현행 동작이 그대로 "무조건 발급" 시맨틱을 충족한다.
+     * <p>{@code KisTokenScheduler}의 평일·주말 08:10 KST 작업이 호출하며, SafeMode 활성 여부와 무관하게 발급을 시도하는 일일 플로어
+     * 역할(SPEC-COLLECTOR-SAFEMODE-001 REQ-SAFEMODE-009~011)을 유지한다.
      */
-    // @MX:ANCHOR: [AUTO] REST access_token 5계좌 병렬 사전발급 진입점 — 평일/주말 토큰 스케줄러가 호출
-    // @MX:REASON: SPEC-COLLECTOR-WLSYNC-006 REQ-WLSYNC-100,101,103 — eager 사전발급으로 ②단계 멀티키 소비처 토큰
-    // 준비.
-    // SPEC-COLLECTOR-SAFEMODE-001 REQ-SAFEMODE-009~011 — SafeMode 무시 무조건 발급 일일 플로어(평일+주말)
-    // @MX:SPEC: SPEC-COLLECTOR-WLSYNC-006, SPEC-COLLECTOR-SAFEMODE-001
+    // @MX:ANCHOR: [AUTO] REST access_token 전 계좌 강제 발급 진입점 — 평일/주말 08:10 토큰 스케줄러가 호출
+    // @MX:REASON: SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-006·010 — 캐시와 무관하게 KIS를 호출해 토큰을 교체하고, 재시도 소진
+    // 시
+    // 정책 B(캐시 있으면 유지·SafeMode 미진입, 없으면 SafeMode 진입)를 적용. SafeMode 무시 일일 플로어(REQ-SAFEMODE-009~011)
+    // @MX:SPEC: SPEC-COLLECTOR-TOKEN-002, SPEC-COLLECTOR-SAFEMODE-001
     public void issueAllTokens() {
         runForAllAccounts("access_token 강제 발급", this::forceIssueOne);
     }

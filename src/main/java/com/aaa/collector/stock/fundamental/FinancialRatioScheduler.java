@@ -14,10 +14,10 @@ import org.springframework.stereotype.Component;
  * (REQ-BATCH4-001). {@code fixedDelay}/{@code fixedRate} 미사용 — Virtual Threads 버그 회피(ADR-008,
  * REQ-BATCH4-003).
  *
- * <p>토큰 갱신 cron({@code KisTokenScheduler} = {@code 0 15 8 * * MON-FRI}, 평일 전용)이 토요일에 동작하지 않으므로, 토요일
- * 재무 배치는 사전발급 토큰이 없다. 토큰은 게이트 호출 경로({@code GuardedKisExecutor}→{@code KisApiExecutor})에 내장된 REST
- * access_token Lazy 발급 fallback({@code getValidToken}→캐시 미스 시 {@code issueOne})에 의존해 확보한다(D-9). 본
- * 스케줄러는 신규 토큰 cron이나 eager 발급을 추가하지 않는다 — WLSYNC-006이 보존한 Lazy 경로를 재사용한다.
+ * <p>토큰 강제 발급({@code KisTokenScheduler}, 평일·주말 매일 08:10 KST)보다 먼저 실행되므로 그날의 강제 발급 토큰을 기대하지 않는다. 토큰은
+ * 게이트 호출 경로({@code GuardedKisExecutor}→{@code KisApiExecutor})에 내장된 REST access_token 지연 발급 ({@code
+ * getValidToken} — 캐시가 있으면 재사용, 없으면 {@code issueOne})에 의존해 확보한다(D-9). 본 스케줄러는 별도 토큰 cron이나 강제 발급을
+ * 추가하지 않는다.
  *
  * <p>완료 이벤트({@code stream:daily:complete})를 발행하지 않고 자기 완료 로깅만 한다(REQ-BATCH4-012). 수집 중 예외가 발생해도
  * 흡수하여 스케줄러 스레드가 종료되지 않게 한다(REQ-BATCH4-004).
