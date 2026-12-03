@@ -20,13 +20,13 @@ import org.junit.jupiter.api.Test;
  * <p>2026-12-03에 busybox/busybox-binsh/ssl_client(CVE-2026-140044, 수정판 1.37.0-r32)가 같은 줄에 추가됐다. 만료
  * 시 busybox ≥ 1.37.0-r32도 함께 확인한다.
  *
- * <p><b>만료 시 조치</b>: 베이스 이미지가 리빌드되어 openssl ≥ 3.5.8-r0, libexpat ≥ 2.8.4-r0, brotli-libs ≥
- * 1.2.1-r0을 기본 포함하는지 {@code docker pull}+{@code apk info}로 확인한다. 흡수했다면 {@code Dockerfile}의 {@code
- * apk upgrade} 줄과 이 테스트를 함께 삭제한다. 아직 미흡수라면 {@link #REVIEW_BY}를 새 날짜로 갱신한다.
+ * <p><b>만료 시 조치</b>: 베이스 이미지가 리빌드되어 openssl ≥ 3.5.10-r0, busybox ≥ 1.37.0-r32, libexpat ≥ 2.8.4-r0,
+ * brotli-libs ≥ 1.2.1-r0을 기본 포함하는지 {@code docker pull}+{@code apk info}로 확인한다. 흡수했다면 {@code
+ * Dockerfile}의 {@code apk upgrade} 줄과 이 테스트를 함께 삭제한다. 아직 미흡수라면 {@link #REVIEW_BY}를 새 날짜로 갱신한다.
  */
 class AlpineOsPackageOverrideExpiryTest {
 
-    private static final LocalDate REVIEW_BY = LocalDate.of(2026, 12, 9);
+    private static final LocalDate REVIEW_BY = LocalDate.of(2027, 1, 2);
 
     @Test
     @DisplayName("Alpine OS 패키지(openssl/libexpat/brotli-libs) 타겟 업그레이드 검토 기한이 지나지 않아야 한다")
