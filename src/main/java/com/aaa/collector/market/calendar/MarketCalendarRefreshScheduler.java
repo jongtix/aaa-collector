@@ -47,8 +47,11 @@ import org.springframework.web.client.RestClientException;
 @RequiredArgsConstructor
 public class MarketCalendarRefreshScheduler {
 
-    /** 기존 {@code MarketSessionGateRefresher}와 동일 취지(장 전 갱신)로 재사용하는 cron. */
-    static final String REFRESH_CRON = "0 10 8 * * *";
+    /**
+     * 매일 08:15 KST — 장 전 캘린더 테이블 갱신. 게이트 갱신({@code MarketSessionGateRefresher}, 08:20)이 이 결과를 DB에서
+     * 읽도록 5분 앞서 발화한다. 순서는 시각 간격으로만 보장하며 코드 수준 결합은 없다(SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-003·005).
+     */
+    static final String REFRESH_CRON = "0 15 8 * * *";
 
     /** 테이블 신선도 유지용 배치 조회 하한(오늘로부터 며칠 전) — 게이트 범위(TASK-007의 14일)와 별개 값(D10). */
     static final int NORMAL_LOOKBACK_DAYS = 3;

@@ -40,7 +40,7 @@ import org.springframework.stereotype.Component;
  *
  * <h3>cron 선택 (REQ-CAL-017)</h3>
  *
- * {@value #REFRESH_CRON} — 매일 08:10 KST(장 전, 주말 포함). {@code fixedDelay}/{@code fixedRate}
+ * {@value #REFRESH_CRON} — 매일 08:20 KST(장 전, 주말 포함). {@code fixedDelay}/{@code fixedRate}
  * 미사용(ADR-008 Virtual Threads 버그).
  */
 @Slf4j
@@ -49,9 +49,10 @@ import org.springframework.stereotype.Component;
 public class MarketSessionGateRefresher {
 
     /**
-     * 매일 08:10 KST — 장 전, 주말 포함. 국내 시장 개장(08:55) 전에 당일 개장 여부를 확보한다. 주말 포함으로 last-update 신선도 연속성 보장.
+     * 매일 08:20 KST — 장 전, 주말 포함. 국내 시장 개장(08:55) 전에 당일 개장 여부를 확보한다. 주말 포함으로 last-update 신선도 연속성 보장.
+     * 캘린더 테이블 갱신(08:15)보다 5분 늦게 발화해 갱신된 행을 읽는다(SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-003).
      */
-    static final String REFRESH_CRON = "0 10 8 * * *";
+    static final String REFRESH_CRON = "0 20 8 * * *";
 
     /** 게이트 유효 범위 상한(오늘로부터 며칠 후) — REQ-CAL-036. */
     static final int GATE_FORWARD_DAYS = 20;
@@ -102,7 +103,7 @@ public class MarketSessionGateRefresher {
 
     /**
      * 부팅 시 1회 즉시 refresh를 수행한다(SPEC-OBSV-WATERMARK-001 REQ-WM-007/MA-01) — 재시작 직후에도 KRX expected
-     * watermark가 즉시 산출되도록 08:10 cron을 기다리지 않는다.
+     * watermark가 즉시 산출되도록 08:20 cron을 기다리지 않는다.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void refreshOnStartup() {
