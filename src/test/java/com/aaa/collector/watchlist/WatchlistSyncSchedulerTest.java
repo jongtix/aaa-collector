@@ -26,7 +26,7 @@ import org.springframework.test.util.ReflectionTestUtils;
  * <p>검증 범위:
  *
  * <ul>
- *   <li>08:20 KST sync + classifyDomestic() 결합 (REQ-WLSYNC-111 보존)
+ *   <li>08:25 KST sync + classifyDomestic() 결합 (REQ-WLSYNC-111 보존)
  *   <li>15:45 syncAfternoon 제거 (REQ-WLSYNC-112 supersede)
  *   <li>US ET 08:50 전체 sync + classifyOverseas() 신설 (REQ-GRADE-005/M5)
  *   <li>슬롯별 독립 single-flight 가드 (REQ-GRADE-007)
@@ -51,13 +51,14 @@ class WatchlistSyncSchedulerTest {
     class CronSchedule {
 
         @Test
-        @DisplayName("syncMorning cron='0 20 8 * * *', zone='Asia/Seoul' (REQ-WLSYNC-111)")
+        @DisplayName(
+                "syncMorning cron='0 25 8 * * *', zone='Asia/Seoul' (REQ-WLSYNC-111, SPEC-COLLECTOR-TOKEN-002 AC-TOKEN2-004)")
         void syncMorning_cronIsEightTwentyKst() throws NoSuchMethodException {
             Method method = WatchlistSyncScheduler.class.getMethod("syncMorning");
             Scheduled scheduled = method.getAnnotation(Scheduled.class);
 
             assertThat(scheduled).isNotNull();
-            assertThat(scheduled.cron()).isEqualTo("0 20 8 * * *");
+            assertThat(scheduled.cron()).isEqualTo("0 25 8 * * *");
             assertThat(scheduled.zone()).isEqualTo("Asia/Seoul");
         }
 
@@ -88,11 +89,11 @@ class WatchlistSyncSchedulerTest {
     }
 
     // -----------------------------------------------------------------------
-    // syncMorning — 08:20 KST: sync → classifyDomestic (REQ-WLSYNC-111)
+    // syncMorning — 08:25 KST: sync → classifyDomestic (REQ-WLSYNC-111)
     // -----------------------------------------------------------------------
 
     @Nested
-    @DisplayName("syncMorning — KRX 08:20 KST sync + classifyDomestic")
+    @DisplayName("syncMorning — KRX 08:25 KST sync + classifyDomestic")
     class SyncMorning {
 
         @Test

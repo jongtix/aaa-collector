@@ -417,7 +417,7 @@ class BatchCronsTest {
         @Test
         @DisplayName("watchlist-sync-krx cron/zone은 WatchlistSyncScheduler.syncMorning 원본과 일치해야 한다")
         void watchlistSyncKrx_matchesOriginal() {
-            assertEquals("0 20 8 * * *", BatchCrons.WATCHLIST_SYNC_KRX_CRON);
+            assertEquals("0 25 8 * * *", BatchCrons.WATCHLIST_SYNC_KRX_CRON);
             assertEquals("Asia/Seoul", BatchCrons.WATCHLIST_SYNC_KRX_ZONE);
             assertThatNoException()
                     .isThrownBy(() -> CronExpression.parse(BatchCrons.WATCHLIST_SYNC_KRX_CRON));

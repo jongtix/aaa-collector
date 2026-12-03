@@ -132,8 +132,8 @@ public final class BatchCrons {
     public static final String OVERSEAS_NEWS_ZONE = "America/New_York";
 
     // ─── watchlist-sync-krx ──────────────────────────────────────────────────
-    /** KRX 관심종목 동기화+등급 분류 배치 cron — 매일 08:20 KST. */
-    public static final String WATCHLIST_SYNC_KRX_CRON = "0 20 8 * * *";
+    /** KRX 관심종목 동기화+등급 분류 배치 cron — 매일 08:25 KST. */
+    public static final String WATCHLIST_SYNC_KRX_CRON = "0 25 8 * * *";
 
     /** KRX 관심종목 동기화+등급 분류 배치 zone. */
     public static final String WATCHLIST_SYNC_KRX_ZONE = "Asia/Seoul";
