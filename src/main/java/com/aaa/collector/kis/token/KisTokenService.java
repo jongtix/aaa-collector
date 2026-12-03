@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Lock;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -104,7 +105,7 @@ public class KisTokenService {
             if (existing.isPresent()) {
                 return existing.get();
             }
-            IssuedToken issued = issueWithRetry(credential, alias);
+            IssuedToken issued = issueWithRetry(credential, alias, this::enterSafeMode);
             log.info("[{}] 토큰 발급 성공 (만료시각={})", alias, issued.expiredAt());
             return issued.token();
         } finally {
@@ -130,24 +131,17 @@ public class KisTokenService {
 
         try {
             Optional<String> previous = kisTokenRepository.findToken(alias);
-            IssuedToken issued = issueWithRetry(credential, alias);
+            IssuedToken issued =
+                    issueWithRetry(credential, alias, this::keepCachedTokenOrEnterSafeMode);
             log.info(
                     "[{}] 토큰 강제 발급 완료 (직전 캐시 대비={}, 만료시각={})",
                     alias,
-                    compareWithPrevious(previous, issued.token()),
+                    issued.comparedTo(previous),
                     issued.expiredAt());
             return issued.token();
         } finally {
             lock.unlock();
         }
-    }
-
-    /** 직전 캐시 토큰과 비교한 결과만 돌려준다. 토큰 값 자체는 로그에 남기지 않는다(REQ-TOKEN2-014). */
-    private static String compareWithPrevious(Optional<String> previous, String issuedToken) {
-        if (previous.isEmpty()) {
-            return "없음";
-        }
-        return previous.get().equals(issuedToken) ? "같음" : "다름";
     }
 
     private Lock acquireLock(String alias) {
@@ -164,7 +158,15 @@ public class KisTokenService {
         return lock;
     }
 
-    private IssuedToken issueWithRetry(KisAccountCredential credential, String alias) {
+    /**
+     * 재시도 정책을 적용해 토큰을 발급한다.
+     *
+     * @param onExhausted 재시도 소진(retryable 예외로 최종 실패) 시 호출할 처리 — 지연 경로는 안전 모드 진입, 강제 경로는 정책 B
+     */
+    private IssuedToken issueWithRetry(
+            KisAccountCredential credential,
+            String alias,
+            BiConsumer<String, Exception> onExhausted) {
         // 토큰 발급 재시도 정책: KisApiResponseException은 permanent(즉시 전파), 그 외는 retryable.
         // (기존 수동 loop: catch(Exception) + KisApiResponseException 즉시 전파 동작 보존)
         try {
@@ -182,11 +184,30 @@ public class KisTokenService {
             Thread.currentThread().interrupt();
             throw new KisTokenIssueException(alias, ie);
         } catch (Exception ex) {
-            // 소진 후 마지막 retryable 예외 — SafeMode 진입 후 KisTokenIssueException으로 변환
-            log.warn("[{}] 토큰 발급 재시도 소진 — SafeMode 진입", alias, ex);
-            safeModeManager.enter(alias, ex);
+            // 소진 후 마지막 retryable 예외 — 경로별 처리 후 KisTokenIssueException으로 변환
+            onExhausted.accept(alias, ex);
             throw new KisTokenIssueException(alias, ex);
         }
+    }
+
+    /** 지연 경로의 재시도 소진 처리: 안전 모드에 들어간다. */
+    private void enterSafeMode(String alias, Exception cause) {
+        log.warn("[{}] 토큰 발급 재시도 소진 — SafeMode 진입", alias, cause);
+        safeModeManager.enter(alias, cause);
+    }
+
+    /**
+     * 강제 경로의 재시도 소진 처리(정책 B, REQ-TOKEN2-010·011).
+     *
+     * <p>판정은 실패 확정 시점의 캐시 유무로 한다 — 재시도 도중 캐시가 만료됐을 수 있으므로 시작 시점 조회값을 쓰지 않는다. 캐시가 남아 있으면 그 토큰으로 계속
+     * 동작할 수 있으므로 캐시를 건드리지 않고 안전 모드에도 들어가지 않는다. 캐시가 없으면 지연 경로와 똑같이 안전 모드에 들어간다.
+     */
+    private void keepCachedTokenOrEnterSafeMode(String alias, Exception cause) {
+        if (kisTokenRepository.findToken(alias).isPresent()) {
+            log.warn("[{}] 토큰 강제 발급 실패 — 기존 캐시 토큰 유지, SafeMode 미진입", alias, cause);
+            return;
+        }
+        enterSafeMode(alias, cause);
     }
 
     private IssuedToken requestAndSaveToken(KisAccountCredential credential, String alias) {
@@ -227,6 +248,15 @@ public class KisTokenService {
      * <p>토큰 값이 로그·예외 메시지로 새지 않도록 {@link #toString()}은 만료시각만 노출한다(REQ-TOKEN2-014).
      */
     private record IssuedToken(String token, LocalDateTime expiredAt) {
+
+        /** 직전 캐시 토큰과 비교한 결과만 돌려준다(없음/같음/다름). 토큰 값 자체는 밖으로 내보내지 않는다(REQ-TOKEN2-014). */
+        String comparedTo(Optional<String> previous) {
+            if (previous.isEmpty()) {
+                return "없음";
+            }
+            return previous.get().equals(token) ? "같음" : "다름";
+        }
+
         @Override
         public String toString() {
             return "IssuedToken[expiredAt=" + expiredAt + "]";
