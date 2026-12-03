@@ -29,7 +29,7 @@ FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4e
 # 기다리지 않고 해당 패키지만 타겟 업그레이드한다 — JDK/JRE 계층의 digest 고정(재현성)은 그대로 유지.
 # 추가(CVE-2026-111497, 2026-10-27): brotli-libs 1.2.0-r1(HIGH, 디코더 OOB Write)이 릴리스 Docker Trivy 게이트에서
 # 걸렸다. 위와 같은 digest(b48e02e0)에서 apk policy로 확인한 결과 Alpine 3.24 main에 수정판 1.2.1-r0이 배포돼 있다.
-# 만료 게이트: AlpineOsPackageOverrideExpiryTest(src/test/.../arch/)가 REVIEW_BY(2026-12-09)까지
+# 만료 게이트: AlpineOsPackageOverrideExpiryTest(src/test/.../arch/)가 REVIEW_BY(2027-01-02)까지
 # 미해소 시 ./gradlew test 실패, 그 전에 베이스 이미지가 리빌드되어 이 CVE들을 흡수했는지 확인한다 —
 # 흡수했다면 이 RUN 줄과 해당 테스트를 함께 삭제한다.
 # 추가(CVE-2026-140044, 2026-12-03): busybox/busybox-binsh/ssl_client 1.37.0-r31(HIGH)이 v1.84.0 Trivy 게이트에서
