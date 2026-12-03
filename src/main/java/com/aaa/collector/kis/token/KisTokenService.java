@@ -96,8 +96,62 @@ public class KisTokenService {
      */
     public String issueOne(KisAccountCredential credential) {
         String alias = credential.alias();
-        Lock lock = accountLocks.get(alias);
+        Lock lock = acquireLock(alias);
 
+        try {
+            // Double-checked locking: 다른 스레드가 이미 토큰을 발급했을 수 있음
+            Optional<String> existing = kisTokenRepository.findToken(alias);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            IssuedToken issued = issueWithRetry(credential, alias);
+            log.info("[{}] 토큰 발급 성공 (만료시각={})", alias, issued.expiredAt());
+            return issued.token();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * 단일 계좌에 대해 캐시 유무와 무관하게 KIS 발급 API를 호출한다(강제 발급, SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-006).
+     *
+     * <p>{@link #issueOne(KisAccountCredential)}과 같은 계좌별 {@link Lock} 아래에서 직렬화되므로, 강제 발급이 잠금을 쥔 동안
+     * 들어온 지연 발급은 잠금 해제 후 재확인에서 강제 발급이 저장한 토큰을 재사용한다. 직전 캐시 토큰은 비교용 지역 변수로만 읽으며, KIS가 유효한 응답을 돌려주면
+     * 직전과 같은 토큰이어도 성공으로 처리해 저장한다(KIS 6시간 규칙상 같은 토큰이 돌아올 수 있다).
+     *
+     * @param credential 토큰을 발급받을 계좌 자격증명
+     * @return KIS가 돌려준 액세스 토큰 문자열
+     * @throws KisTokenIssueException 락 획득 타임아웃, 인터럽트, 또는 최대 재시도 횟수 소진 시
+     * @throws KisApiResponseException KIS API 응답 검증 실패 시 (재시도 없이 즉시 전파)
+     */
+    public String forceIssueOne(KisAccountCredential credential) {
+        String alias = credential.alias();
+        Lock lock = acquireLock(alias);
+
+        try {
+            Optional<String> previous = kisTokenRepository.findToken(alias);
+            IssuedToken issued = issueWithRetry(credential, alias);
+            log.info(
+                    "[{}] 토큰 강제 발급 완료 (직전 캐시 대비={}, 만료시각={})",
+                    alias,
+                    compareWithPrevious(previous, issued.token()),
+                    issued.expiredAt());
+            return issued.token();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** 직전 캐시 토큰과 비교한 결과만 돌려준다. 토큰 값 자체는 로그에 남기지 않는다(REQ-TOKEN2-014). */
+    private static String compareWithPrevious(Optional<String> previous, String issuedToken) {
+        if (previous.isEmpty()) {
+            return "없음";
+        }
+        return previous.get().equals(issuedToken) ? "같음" : "다름";
+    }
+
+    private Lock acquireLock(String alias) {
+        Lock lock = accountLocks.get(alias);
         try {
             if (!lock.tryLock(LOCK_TIMEOUT.toSeconds(), TimeUnit.SECONDS)) {
                 throw new KisTokenIssueException(
@@ -107,20 +161,10 @@ public class KisTokenService {
             Thread.currentThread().interrupt();
             throw new KisTokenIssueException(alias, e);
         }
-
-        try {
-            // Double-checked locking: 다른 스레드가 이미 토큰을 발급했을 수 있음
-            Optional<String> existing = kisTokenRepository.findToken(alias);
-            if (existing.isPresent()) {
-                return existing.get();
-            }
-            return issueWithRetry(credential, alias);
-        } finally {
-            lock.unlock();
-        }
+        return lock;
     }
 
-    private String issueWithRetry(KisAccountCredential credential, String alias) {
+    private IssuedToken issueWithRetry(KisAccountCredential credential, String alias) {
         // 토큰 발급 재시도 정책: KisApiResponseException은 permanent(즉시 전파), 그 외는 retryable.
         // (기존 수동 loop: catch(Exception) + KisApiResponseException 즉시 전파 동작 보존)
         try {
@@ -145,7 +189,7 @@ public class KisTokenService {
         }
     }
 
-    private String requestAndSaveToken(KisAccountCredential credential, String alias) {
+    private IssuedToken requestAndSaveToken(KisAccountCredential credential, String alias) {
         KisTokenResponse response = kisTokenClient.requestToken(credential);
 
         validateResponse(alias, response);
@@ -174,8 +218,19 @@ public class KisTokenService {
             safeModeManager.exit(alias);
         }
 
-        log.info("[{}] 토큰 발급 성공 (만료시각={})", alias, expiredAt);
-        return token;
+        return new IssuedToken(token, expiredAt);
+    }
+
+    /**
+     * 발급 결과(토큰 + 응답 만료시각). 성공 로그는 호출 경로(강제/지연)별로 남기므로 여기서 함께 돌려준다.
+     *
+     * <p>토큰 값이 로그·예외 메시지로 새지 않도록 {@link #toString()}은 만료시각만 노출한다(REQ-TOKEN2-014).
+     */
+    private record IssuedToken(String token, LocalDateTime expiredAt) {
+        @Override
+        public String toString() {
+            return "IssuedToken[expiredAt=" + expiredAt + "]";
+        }
     }
 
     private Duration calculateTtl(String alias, LocalDateTime expiredAt) {
@@ -209,7 +264,7 @@ public class KisTokenService {
     // SPEC-COLLECTOR-SAFEMODE-001 REQ-SAFEMODE-009~011 — SafeMode 무시 무조건 발급 일일 플로어(평일+주말)
     // @MX:SPEC: SPEC-COLLECTOR-WLSYNC-006, SPEC-COLLECTOR-SAFEMODE-001
     public void issueAllTokens() {
-        runForAllAccounts("access_token 사전발급", this::issueOne);
+        runForAllAccounts("access_token 강제 발급", this::forceIssueOne);
     }
 
     /**
