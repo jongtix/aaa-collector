@@ -2,9 +2,11 @@ package com.aaa.collector.kis.token;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -12,6 +14,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.common.safemode.SafeModeManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -21,12 +27,17 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,6 +45,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 @ExtendWith(MockitoExtension.class)
 class KisTokenServiceTest {
@@ -56,6 +68,22 @@ class KisTokenServiceTest {
     private KisAccountCredential credential;
     private KisProperties kisProperties;
     private KisTokenService kisTokenService;
+    private Logger serviceLogger;
+    private ListAppender<ILoggingEvent> logAppender;
+
+    @BeforeEach
+    void attachLogAppender() {
+        serviceLogger = (Logger) LoggerFactory.getLogger(KisTokenService.class);
+        logAppender = new ListAppender<>();
+        logAppender.start();
+        serviceLogger.addAppender(logAppender);
+    }
+
+    @AfterEach
+    void detachLogAppender() {
+        serviceLogger.detachAppender(logAppender);
+        logAppender.stop();
+    }
 
     @BeforeEach
     void setUp() {
@@ -803,17 +831,135 @@ class KisTokenServiceTest {
     }
 
     @Test
-    @DisplayName("issueAllTokens — 이미 캐시된 토큰이 있으면 추가 발급 없이 통과한다 (AC-3 캐시 히트)")
-    void issueAllTokens_cachedToken_noAdditionalIssuance() {
-        // Arrange
-        when(kisTokenRepository.findToken("test")).thenReturn(Optional.of("cached-token"));
+    @DisplayName(
+            "issueAllTokens — 캐시에 토큰이 있어도 계좌마다 KIS 발급을 정확히 1회 호출하고 응답 토큰을 저장한다"
+                    + " (AC-TOKEN2-006)")
+    void issueAllTokens_cachedToken_stillCallsKisForEachAccount() {
+        // Arrange: SPEC-COLLECTOR-TOKEN-002 강제 발급 — 기존 "캐시 히트 시 호출 0회" 단정을 뒤집는다
+        KisAccountCredential secondCredential =
+                new KisAccountCredential("stock", "87654321", "stock-app-key", "stock-app-secret");
+        KisTokenService multiAccountService = serviceFor(List.of(credential, secondCredential));
+
+        when(kisTokenRepository.findToken("test")).thenReturn(Optional.of("cached-test"));
+        when(kisTokenRepository.findToken("stock")).thenReturn(Optional.of("cached-stock"));
+        when(kisTokenClient.requestToken(credential))
+                .thenReturn(tokenResponse("forced-test", LocalDateTime.of(2026, 3, 19, 9, 0)));
+        when(kisTokenClient.requestToken(secondCredential))
+                .thenReturn(tokenResponse("forced-stock", LocalDateTime.of(2026, 3, 19, 9, 0)));
+        when(safeModeManager.isActive(any())).thenReturn(false);
+
+        // Act
+        multiAccountService.issueAllTokens();
+
+        // Assert
+        verify(kisTokenClient, times(1)).requestToken(credential);
+        verify(kisTokenClient, times(1)).requestToken(secondCredential);
+        verify(kisTokenRepository, times(1)).saveToken(eq("test"), eq("forced-test"), any());
+        verify(kisTokenRepository, times(1)).saveToken(eq("stock"), eq("forced-stock"), any());
+    }
+
+    @Test
+    @DisplayName(
+            "issueAllTokens — 직전 캐시와 같은 토큰을 받아도 성공 처리·저장하고 비교 결과 '같음'을 남긴다" + " (AC-TOKEN2-007)")
+    void issueAllTokens_sameTokenReturned_succeedsAndLogsSame() {
+        // Arrange: KIS 6시간 규칙상 직전 토큰을 그대로 돌려받는 상황
+        when(kisTokenRepository.findToken("test")).thenReturn(Optional.of("token-a"));
+        when(kisTokenClient.requestToken(credential))
+                .thenReturn(tokenResponse("token-a", LocalDateTime.of(2026, 3, 19, 9, 0)));
+        when(safeModeManager.isActive("test")).thenReturn(false);
 
         // Act
         kisTokenService.issueAllTokens();
 
-        // Assert: issueAllTokens → issueOne → findToken(DCL 재확인) 캐시 히트 경로
-        //   issueOne은 락 획득 직후 findToken을 재확인하여 캐시가 있으면 requestToken을 호출하지 않는다.
-        verify(kisTokenClient, timeout(5000).times(0)).requestToken(any());
+        // Assert
+        verify(kisTokenRepository, times(1)).saveToken(eq("test"), eq("token-a"), any());
+        verify(safeModeManager, never()).enter(any(), any());
+        List<String> forcedLogs = messagesContaining(Level.INFO, "[test] 토큰 강제 발급 완료");
+        assertThat(forcedLogs).hasSize(1);
+        assertThat(forcedLogs.getFirst()).contains("직전 캐시 대비=같음").contains("만료시각=2026-03-19T09:00");
+        assertThat(messagesContaining(Level.INFO, "[test] access_token 강제 발급 성공")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName(
+            "강제 발급이 잠금을 쥔 동안 지연 발급은 잠금을 기다렸다가 재확인에서 캐시를 재사용한다 — KIS 호출 1회" + " (AC-TOKEN2-009)")
+    void forcedIssueHoldingLock_lazyIssueWaitsAndReusesCache() throws InterruptedException {
+        // Arrange: 저장한 값을 그대로 돌려주는 상태형 저장소 대역 + 실제 공유 잠금
+        ReentrantLock sharedLock = new ReentrantLock();
+        KisTokenService service =
+                new KisTokenService(
+                        kisProperties,
+                        kisTokenClient,
+                        kisTokenRepository,
+                        safeModeManager,
+                        millis -> {},
+                        FIXED_CLOCK,
+                        key -> sharedLock);
+        Map<String, String> store = new ConcurrentHashMap<>();
+        when(kisTokenRepository.findToken("test"))
+                .thenAnswer(inv -> Optional.ofNullable(store.get("test")));
+        doAnswer(
+                        inv -> {
+                            store.put(inv.getArgument(0), inv.getArgument(1));
+                            return null;
+                        })
+                .when(kisTokenRepository)
+                .saveToken(eq("test"), any(), any());
+        CountDownLatch forcedInKis = new CountDownLatch(1);
+        CountDownLatch releaseKis = new CountDownLatch(1);
+        when(kisTokenClient.requestToken(credential))
+                .thenAnswer(
+                        inv -> {
+                            forcedInKis.countDown();
+                            releaseKis.await();
+                            return tokenResponse(
+                                    "forced-token", LocalDateTime.of(2026, 3, 19, 9, 0));
+                        });
+        when(safeModeManager.isActive("test")).thenReturn(false);
+
+        Thread forcedThread = new Thread(service::issueAllTokens);
+        forcedThread.start();
+        assertThat(forcedInKis.await(5, TimeUnit.SECONDS)).isTrue();
+
+        AtomicReference<String> lazyResult = new AtomicReference<>();
+        Thread lazyThread = new Thread(() -> lazyResult.set(service.getValidToken("test")));
+
+        // Act: 지연 발급 스레드가 잠금 대기 상태임을 확인한 뒤에만 래치를 푼다(공허 통과 방지)
+        Thread.State lazyStateBeforeRelease;
+        try {
+            lazyThread.start();
+            await().atMost(Duration.ofSeconds(5))
+                    .until(() -> sharedLock.hasQueuedThread(lazyThread));
+            lazyStateBeforeRelease = lazyThread.getState();
+        } finally {
+            releaseKis.countDown();
+        }
+        forcedThread.join(5000);
+        lazyThread.join(5000);
+
+        // Assert
+        assertThat(lazyStateBeforeRelease).isIn(Thread.State.TIMED_WAITING, Thread.State.WAITING);
+        verify(kisTokenClient, times(1)).requestToken(credential);
+        assertThat(store).containsEntry("test", "forced-token");
+        assertThat(lazyResult.get()).isEqualTo("forced-token");
+    }
+
+    @Test
+    @DisplayName("issueAllTokens — 강제 발급 성공 시 백오프 초기화 1회, 안전 모드 해제 1회 (AC-TOKEN2-010)")
+    void issueAllTokens_successWhileSafeModeActive_resetsBackoffAndExits() {
+        // Arrange
+        when(kisTokenRepository.findToken("test")).thenReturn(Optional.of("cached-token"));
+        when(kisTokenClient.requestToken(credential))
+                .thenReturn(tokenResponse("forced-token", LocalDateTime.of(2026, 3, 19, 9, 0)));
+        when(safeModeManager.isActive("test")).thenReturn(true);
+
+        // Act
+        kisTokenService.issueAllTokens();
+
+        // Assert
+        verify(kisTokenClient, times(1)).requestToken(credential);
+        verify(safeModeManager, times(1)).resetBackoff("test");
+        verify(safeModeManager, times(1)).exit("test");
     }
 
     // ── getValidApprovalKey ───────────────────────────────────────────────────
@@ -880,6 +1026,31 @@ class KisTokenServiceTest {
     }
 
     // ── Helper ────────────────────────────────────────────────────────────────
+
+    private KisTokenService serviceFor(List<KisAccountCredential> accounts) {
+        KisProperties properties =
+                new KisProperties(
+                        "https://localhost",
+                        "testUser",
+                        accounts,
+                        new KisProperties.RateLimit(20, 20, 10));
+        return new KisTokenService(
+                properties,
+                kisTokenClient,
+                kisTokenRepository,
+                safeModeManager,
+                millis -> {},
+                FIXED_CLOCK,
+                key -> new ReentrantLock());
+    }
+
+    private List<String> messagesContaining(Level level, String fragment) {
+        return logAppender.list.stream()
+                .filter(event -> level.equals(event.getLevel()))
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.contains(fragment))
+                .toList();
+    }
 
     private KisTokenResponse tokenResponse(String token, LocalDateTime expiredAt) {
         return new KisTokenResponse(
