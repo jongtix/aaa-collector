@@ -103,10 +103,11 @@ public class KisTokenService {
             // Double-checked locking: 다른 스레드가 이미 토큰을 발급했을 수 있음
             Optional<String> existing = kisTokenRepository.findToken(alias);
             if (existing.isPresent()) {
+                log.info("[{}] 잠금 후 재확인 — 캐시 토큰 재사용, KIS 미호출", alias);
                 return existing.get();
             }
             IssuedToken issued = issueWithRetry(credential, alias, this::enterSafeMode);
-            log.info("[{}] 토큰 발급 성공 (만료시각={})", alias, issued.expiredAt());
+            log.info("[{}] 토큰 지연 발급 완료 (만료시각={})", alias, issued.expiredAt());
             return issued.token();
         } finally {
             lock.unlock();
