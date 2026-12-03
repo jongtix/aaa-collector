@@ -35,7 +35,7 @@ public class KisTokenService {
 
     private static final int MAX_ATTEMPTS = 3;
     private static final long BASE_DELAY_MS = 1_000L;
-    private static final Duration EXPIRY_SAFETY_MARGIN = Duration.ofMinutes(10);
+    private static final Duration EXPIRY_SAFETY_MARGIN = Duration.ofMinutes(5);
     private static final Duration LOCK_TIMEOUT = Duration.ofSeconds(60);
     private static final DateTimeFormatter TOKEN_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");

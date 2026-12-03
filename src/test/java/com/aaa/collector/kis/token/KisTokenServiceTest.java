@@ -301,9 +301,9 @@ class KisTokenServiceTest {
     }
 
     @Test
-    @DisplayName("issueOne — 응답 만료시각이 마진(10분) 이내면 기본 TTL 1시간으로 저장된다")
+    @DisplayName("issueOne — 응답 만료시각이 마진(5분)과 같으면(계산값 0) 기본 TTL 1시간으로 저장된다 (AC-TOKEN2-011 b)")
     void issueOne_nearExpiryResponse_savesWithFallbackTtl() {
-        // Arrange: 기준시각(09:00) + 5분 = 09:05 → EXPIRY_SAFETY_MARGIN(10분) 이내
+        // Arrange: 기준시각(09:00) + 5분 = 09:05 → 계산값 = 5분 - EXPIRY_SAFETY_MARGIN(5분) = 0
         String expectedToken = "near-expiry-token";
         LocalDateTime nearExpiry = LocalDateTime.of(2026, 3, 18, 9, 5);
         KisTokenResponse response = tokenResponse(expectedToken, nearExpiry);
@@ -321,9 +321,30 @@ class KisTokenServiceTest {
     }
 
     @Test
-    @DisplayName("issueOne 성공 시 정상 만료시각에서 TTL이 올바르게 계산된다 — TTL = expiredAt - now - 10분")
+    @DisplayName("issueOne — 응답 만료시각이 마진(5분) 안쪽이면(계산값 음수) 기본 TTL 1시간으로 저장된다 (AC-TOKEN2-011 c)")
+    void issueOne_insideMarginResponse_savesWithFallbackTtl() {
+        // Arrange: 기준시각(09:00) + 4분 = 09:04 → 계산값 = 4분 - 5분 = -1분
+        String expectedToken = "inside-margin-token";
+        KisTokenResponse response =
+                tokenResponse(expectedToken, LocalDateTime.of(2026, 3, 18, 9, 4));
+        when(kisTokenClient.requestToken(credential)).thenReturn(response);
+        when(safeModeManager.isActive("test")).thenReturn(false);
+
+        ArgumentCaptor<Duration> ttlCaptor = ArgumentCaptor.forClass(Duration.class);
+
+        // Act
+        kisTokenService.issueOne(credential);
+
+        // Assert
+        verify(kisTokenRepository).saveToken(eq("test"), eq(expectedToken), ttlCaptor.capture());
+        assertThat(ttlCaptor.getValue()).isEqualTo(Duration.ofHours(1));
+    }
+
+    @Test
+    @DisplayName(
+            "issueOne 성공 시 정상 만료시각에서 TTL이 올바르게 계산된다 — TTL = expiredAt - now - 5분 (AC-TOKEN2-011 a)")
     void issueOne_normalExpiry_savesWithCalculatedTtl() {
-        // Arrange: 만료시각 = 기준시각(09:00) + 24h = 2026-03-19 09:00 → TTL = 24h - 10min = 23h 50min
+        // Arrange: 만료시각 = 기준시각(09:00) + 24h = 2026-03-19 09:00 → TTL = 24h - 5min = 23h 55min
         String expectedToken = "normal-expiry-token";
         LocalDateTime expiredAt = LocalDateTime.of(2026, 3, 19, 9, 0);
         KisTokenResponse response = tokenResponse(expectedToken, expiredAt);
@@ -337,7 +358,7 @@ class KisTokenServiceTest {
 
         // Assert
         verify(kisTokenRepository).saveToken(eq("test"), eq(expectedToken), ttlCaptor.capture());
-        assertThat(ttlCaptor.getValue()).isEqualTo(Duration.ofHours(23).plusMinutes(50));
+        assertThat(ttlCaptor.getValue()).isEqualTo(Duration.ofHours(23).plusMinutes(55));
     }
 
     @Test
