@@ -297,9 +297,9 @@ public class KisTokenService {
      * 역할(SPEC-COLLECTOR-SAFEMODE-001 REQ-SAFEMODE-009~011)을 유지한다.
      */
     // @MX:ANCHOR: [AUTO] REST access_token 전 계좌 강제 발급 진입점 — 평일/주말 08:10 토큰 스케줄러가 호출
-    // @MX:REASON: SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-006·010 — 캐시와 무관하게 KIS를 호출해 토큰을 교체하고, 재시도 소진
-    // 시
-    // 정책 B(캐시 있으면 유지·SafeMode 미진입, 없으면 SafeMode 진입)를 적용. SafeMode 무시 일일 플로어(REQ-SAFEMODE-009~011)
+    // @MX:REASON: SPEC-COLLECTOR-TOKEN-002 REQ-TOKEN2-006·010 — 캐시와 무관하게 KIS를 호출해 토큰을 교체한다.
+    // 재시도 소진 시 정책 B(캐시 있으면 유지·SafeMode 미진입, 없으면 SafeMode 진입)를 적용한다.
+    // SafeMode 무시 일일 플로어(REQ-SAFEMODE-009~011)
     // @MX:SPEC: SPEC-COLLECTOR-TOKEN-002, SPEC-COLLECTOR-SAFEMODE-001
     public void issueAllTokens() {
         runForAllAccounts("access_token 강제 발급", this::forceIssueOne);
