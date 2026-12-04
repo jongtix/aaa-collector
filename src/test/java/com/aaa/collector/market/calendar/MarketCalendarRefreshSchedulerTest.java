@@ -8,6 +8,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.kis.holiday.KisHolidayClient;
 import com.aaa.collector.kis.holiday.KisHolidayResponse.HolidayRow;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -20,6 +24,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -27,6 +33,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 /**
@@ -339,6 +346,91 @@ class MarketCalendarRefreshSchedulerTest {
                             LocalDate.of(2027, 1, 1),
                             NyseHolidayAlgorithm.isOpenDay(LocalDate.of(2027, 1, 1)),
                             CalendarSource.ALGORITHM);
+        }
+    }
+
+    @Nested
+    @DisplayName("갱신 완료 로그")
+    class SuccessLog {
+
+        private final Logger logger =
+                (Logger) LoggerFactory.getLogger(MarketCalendarRefreshScheduler.class);
+        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+        @BeforeEach
+        void attach() {
+            appender.start();
+            logger.addAppender(appender);
+        }
+
+        @AfterEach
+        void detach() {
+            logger.detachAppender(appender);
+        }
+
+        private List<String> completionLogs() {
+            return appender.list.stream()
+                    .filter(e -> e.getLevel() == Level.INFO)
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .filter(m -> m.startsWith("market_calendar 갱신 완료"))
+                    .toList();
+        }
+
+        private void givenKrxCoveredUntilYesterday() {
+            when(marketCalendarRepository.findByCalendarCodeAndCalDateBetween(
+                            eq(CalendarCode.KRX), any(), eq(TODAY)))
+                    .thenReturn(List.of(krxRow(TODAY.minusDays(1))));
+        }
+
+        @Test
+        @DisplayName("KRX·NYSE 갱신에 성공하면 반영 구간을 INFO로 각 1건 남긴다")
+        void success_logsRangePerCalendar() {
+            // Arrange
+            givenKrxCoveredUntilYesterday();
+            LocalDate baseDate = TODAY.minusDays(3);
+            when(kisHolidayClient.fetchCalendar(baseDate)).thenReturn(responseFrom(baseDate));
+
+            // Act
+            makeScheduler(new SimpleMeterRegistry()).refresh();
+
+            // Assert — NYSE는 커버 이력이 없어 상한 경계(today-400)부터 계산한다
+            assertThat(completionLogs())
+                    .containsExactly(
+                            "market_calendar 갱신 완료 — calendarCode=KRX, from=2026-07-17, to=2026-08-09",
+                            "market_calendar 갱신 완료 — calendarCode=NYSE, from=2025-06-15, to=2026-08-09");
+        }
+
+        @Test
+        @DisplayName("KRX 응답이 비어 있으면 KRX 완료 로그를 남기지 않는다")
+        void emptyKrxResponse_noKrxCompletionLog() {
+            // Arrange
+            givenKrxCoveredUntilYesterday();
+            when(kisHolidayClient.fetchCalendar(TODAY.minusDays(3))).thenReturn(List.of());
+
+            // Act
+            makeScheduler(new SimpleMeterRegistry()).refresh();
+
+            // Assert
+            assertThat(completionLogs()).noneMatch(m -> m.contains("calendarCode=KRX"));
+        }
+
+        @Test
+        @DisplayName("갭 치유 중간 호출이 실패하면 KRX 완료 로그를 남기지 않는다")
+        void partialGapHealing_noKrxCompletionLog() {
+            // Arrange
+            LocalDate lastCovered = TODAY.minusDays(10);
+            when(marketCalendarRepository.findByCalendarCodeAndCalDateBetween(
+                            eq(CalendarCode.KRX), any(), eq(TODAY)))
+                    .thenReturn(List.of(krxRow(lastCovered)));
+            LocalDate firstBase = lastCovered.plusDays(1);
+            when(kisHolidayClient.fetchCalendar(firstBase)).thenReturn(responseFrom(firstBase));
+            when(kisHolidayClient.fetchCalendar(firstBase.plusDays(24))).thenReturn(List.of());
+
+            // Act
+            makeScheduler(new SimpleMeterRegistry()).refresh();
+
+            // Assert
+            assertThat(completionLogs()).noneMatch(m -> m.contains("calendarCode=KRX"));
         }
     }
 

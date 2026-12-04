@@ -119,10 +119,19 @@ public class MarketCalendarRefreshScheduler {
         boolean normal = lastCovered.isPresent() && !lastCovered.get().isBefore(today.minusDays(1));
         if (normal) {
             // 평시 — 정확히 1콜(REQ-CAL-012)
-            fetchAndUpsertKrx(today.minusDays(NORMAL_LOOKBACK_DAYS));
+            LocalDate from = today.minusDays(NORMAL_LOOKBACK_DAYS);
+            LocalDate next = fetchAndUpsertKrx(from);
+            if (next != null) {
+                logRefreshCompleted(CalendarCode.KRX, from, next.minusDays(1));
+            }
             return;
         }
 
+        healKrxGap(today, lastCovered);
+    }
+
+    /** 공백 구간을 순차 전체-호출 체이닝으로 메운다(REQ-CAL-013/-014). */
+    private void healKrxGap(LocalDate today, Optional<LocalDate> lastCovered) {
         LocalDate capBoundary = today.minusDays(GAP_HEALING_HORIZON_DAYS);
         LocalDate gapStart = lastCovered.map(d -> d.plusDays(1)).orElse(capBoundary);
         boolean capExceeded = lastCovered.isEmpty() || gapStart.isBefore(capBoundary);
@@ -134,13 +143,19 @@ public class MarketCalendarRefreshScheduler {
         LocalDate target = today.plusDays(FORWARD_DAYS);
         LocalDate baseDate = gapStart;
         int calls = 0;
+        boolean failed = false;
         while (!baseDate.isAfter(target) && calls < MAX_GAP_CALLS) {
             LocalDate next = fetchAndUpsertKrx(baseDate);
             calls++;
             if (next == null || !next.isAfter(baseDate)) {
+                failed = true;
                 break;
             }
             baseDate = next;
+        }
+        // 중간 호출이 하나라도 반영에 실패하면 완료로 기록하지 않는다.
+        if (!failed && baseDate.isAfter(gapStart)) {
+            logRefreshCompleted(CalendarCode.KRX, gapStart, baseDate.minusDays(1));
         }
     }
 
@@ -230,6 +245,11 @@ public class MarketCalendarRefreshScheduler {
             boolean isOpen = NyseHolidayAlgorithm.isOpenDay(date);
             marketCalendarService.upsert(CalendarCode.NYSE, date, isOpen, CalendarSource.ALGORITHM);
         }
+        logRefreshCompleted(CalendarCode.NYSE, start, target);
+    }
+
+    private void logRefreshCompleted(CalendarCode calendarCode, LocalDate from, LocalDate to) {
+        log.info("market_calendar 갱신 완료 — calendarCode={}, from={}, to={}", calendarCode, from, to);
     }
 
     private void alertGapCapExceeded(CalendarCode calendarCode) {
