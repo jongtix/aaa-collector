@@ -85,9 +85,18 @@ jobs:
 
       - name: Save current image digest
         id: prev
+        # RepoDigests는 컨테이너가 아니라 이미지의 속성이므로, 컨테이너에서 이미지 ID를 얻은 뒤 이미지를 조회한다.
+        # 컨테이너 이름은 서비스명(collector)이 아니라 compose의 container_name(aaa-collector)이다.
         run: |
-          PREV_DIGEST=$(docker inspect collector --format='{{index .RepoDigests 0}}' 2>/dev/null || echo "")
-          echo "prev_digest=$PREV_DIGEST" >> $GITHUB_OUTPUT
+          IMAGE_ID=$(docker inspect aaa-collector --format='{{.Image}}' 2>/dev/null || echo "")
+          PREV_DIGEST=""
+          if [ -n "$IMAGE_ID" ]; then
+            PREV_DIGEST=$(docker image inspect "$IMAGE_ID" --format='{{index .RepoDigests 0}}' 2>/dev/null || echo "")
+          fi
+          if [ -z "$PREV_DIGEST" ]; then
+            echo "::warning::이전 이미지 다이제스트를 얻지 못해 이번 배포는 자동 롤백을 할 수 없습니다(최초 배포가 아니라면 점검 필요)."
+          fi
+          echo "prev_digest=$PREV_DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Pull latest image
         run: docker compose --project-directory "$AAA_INFRA_DIR" pull collector
