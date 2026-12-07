@@ -27,6 +27,7 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 
 /**
  * SPEC-COLLECTOR-KISGATE-001 M6(T15) — {@link NewsTitleCollectionService} 게이트 경유 단위 테스트.
@@ -106,6 +107,22 @@ class NewsTitleCollectionServiceTest {
 
     private KisNewsTitleResponse pageOf(List<KisNewsTitleResponse.NewsTitleRow> rows) {
         return new KisNewsTitleResponse("0", "MCA00000", "정상처리", rows);
+    }
+
+    /**
+     * {@code insertBatchIsolated(rows, handler)} 대역 — 일련번호가 {@code toxicSrno}인 행마다 {@code
+     * handler.onFailure}를 {@code toxicEx}로 호출해 독성 행 격리를 시뮬레이션한다.
+     */
+    private static Answer<Void> failRowsWithSerial(String toxicSrno, SQLException toxicEx) {
+        return invocation -> {
+            List<DomesticNewsHeadline> rows = invocation.getArgument(0);
+            @SuppressWarnings("unchecked")
+            RowFailureHandler<DomesticNewsHeadline> handler = invocation.getArgument(1);
+            rows.stream()
+                    .filter(entity -> toxicSrno.equals(entity.getSerialNo()))
+                    .forEach(entity -> handler.onFailure(entity, toxicEx));
+            return null;
+        };
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -495,22 +512,10 @@ class NewsTitleCollectionServiceTest {
 
             // REQ-INSERT-011: insertBatchIsolated — srno=1003 독성 행에 대해 콜백 호출 시뮬레이션
             doAnswer(
-                            invocation -> {
-                                final String toxicSrno = "1003";
-                                final SQLException toxicEx =
-                                        new SQLException(
-                                                "Data too long for column 'title'", "22001", 1406);
-                                List<DomesticNewsHeadline> rows = invocation.getArgument(0);
-                                @SuppressWarnings("unchecked")
-                                RowFailureHandler<DomesticNewsHeadline> handler =
-                                        invocation.getArgument(1);
-                                for (DomesticNewsHeadline entity : rows) {
-                                    if (toxicSrno.equals(entity.getSerialNo())) {
-                                        handler.onFailure(entity, toxicEx);
-                                    }
-                                }
-                                return null;
-                            })
+                            failRowsWithSerial(
+                                    "1003",
+                                    new SQLException(
+                                            "Data too long for column 'title'", "22001", 1406)))
                     .when(newsHeadlineInserter)
                     .insertBatchIsolated(any(), any());
 
@@ -542,21 +547,7 @@ class NewsTitleCollectionServiceTest {
                     .thenReturn(pageOf(List.of(row2, row3, poison)));
 
             // REQ-INSERT-011: 독성 행 1003에 대해 콜백 호출 시뮬레이션
-            doAnswer(
-                            invocation -> {
-                                final String toxicSrno = "1003";
-                                final SQLException toxicEx = new SQLException("Data too long");
-                                List<DomesticNewsHeadline> rows = invocation.getArgument(0);
-                                @SuppressWarnings("unchecked")
-                                RowFailureHandler<DomesticNewsHeadline> handler =
-                                        invocation.getArgument(1);
-                                for (DomesticNewsHeadline entity : rows) {
-                                    if (toxicSrno.equals(entity.getSerialNo())) {
-                                        handler.onFailure(entity, toxicEx);
-                                    }
-                                }
-                                return null;
-                            })
+            doAnswer(failRowsWithSerial("1003", new SQLException("Data too long")))
                     .when(newsHeadlineInserter)
                     .insertBatchIsolated(any(), any());
 

@@ -472,17 +472,12 @@ class EcosCollectionServiceTest {
             EcosSeriesConfig.Series series = EcosSeriesConfig.ALL.getFirst();
 
             // Act
-            Exception thrown =
-                    org.junit.jupiter.api.Assertions.assertThrows(
-                            RuntimeException.class,
-                            () -> {
-                                throw new EcosApiException(
-                                        series.indicatorCode(),
-                                        "ERROR-101",
-                                        "주기와 다른 형식의 날짜 형식입니다.");
-                            });
+            EcosApiException thrown =
+                    new EcosApiException(
+                            series.indicatorCode(), "ERROR-101", "주기와 다른 형식의 날짜 형식입니다.");
 
             // Assert
+            assertThat(thrown).isInstanceOf(RuntimeException.class);
             assertThat(thrown.getMessage()).contains(series.indicatorCode());
             assertThat(thrown.getMessage()).contains("ERROR-101");
             assertThat(thrown.getMessage()).doesNotContain("serviceKey");

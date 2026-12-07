@@ -1,6 +1,7 @@
 package com.aaa.collector.stock.grade;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -132,19 +133,15 @@ class StockGradePersistServiceTest {
 
         @Test
         @DisplayName("stockGradeRepository.save() 예외 시 gradeCacheRepository 미호출")
-        @SuppressWarnings("PMD.AvoidCatchingGenericException") // 테스트에서 예외 전파 경로를 검증하기 위한 catch
         void persistSingle_repoException_cacheNotCalled() {
             // Arrange
             Stock stock = buildStock("005930");
             when(stockGradeRepository.findByStock(stock)).thenReturn(Optional.empty());
             when(stockGradeRepository.save(any())).thenThrow(new RuntimeException("DB 오류"));
 
-            // Act & Assert
-            try {
-                service.persistSingle(stock, Grade.A, ZonedDateTime.now());
-            } catch (RuntimeException ignored) {
-                // 예외는 호출자(GradeClassificationService)의 catch에서 처리됨
-            }
+            // Act & Assert — 예외는 그대로 전파되어 호출자(GradeClassificationService)의 catch에서 처리됨
+            assertThatThrownBy(() -> service.persistSingle(stock, Grade.A, ZonedDateTime.now()))
+                    .isInstanceOf(RuntimeException.class);
 
             verify(gradeCacheRepository, never()).save(any(), any(), any());
         }

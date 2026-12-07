@@ -68,6 +68,28 @@ class SilentDropWarningCounterTest {
         return row -> "id=" + row;
     }
 
+    /** 항상 {@link IllegalStateException}을 던지는 describer — describer 예외 격리 경로 검증용. */
+    private static RowDescriber<String> throwingDescriber() {
+        return row -> {
+            throw new IllegalStateException("boom");
+        };
+    }
+
+    /**
+     * {@code toxicKey} 행에서는 {@code failure}를 던지고, 그 외 행은 {@code processed}에 기록한 뒤 바인딩하는 binder — 독성
+     * 행 격리 경로 검증용.
+     */
+    private static SilentDropWarningCounter.RowBinder<String> rejectingBinder(
+            String toxicKey, SQLException failure, List<String> processed) {
+        return (s, row) -> {
+            if (toxicKey.equals(row)) {
+                throw failure;
+            }
+            processed.add(row);
+            s.setString(1, row);
+        };
+    }
+
     @Test
     @DisplayName("warning 체인이 null이면 0을 반환한다 (드롭 없음)")
     void nullChainReturnsZero() {
@@ -321,10 +343,7 @@ class SilentDropWarningCounterTest {
                 when(ps.getWarnings())
                         .thenReturn(new SQLWarning("Data truncated", "01000", 1265))
                         .thenReturn(new SQLWarning("FK fails", "23000", 1452));
-                RowDescriber<String> boom =
-                        row -> {
-                            throw new IllegalStateException("boom");
-                        };
+                RowDescriber<String> boom = throwingDescriber();
 
                 long drops =
                         SilentDropWarningCounter.countDropsPerRow(
@@ -354,13 +373,10 @@ class SilentDropWarningCounterTest {
                 List<String> failed = new ArrayList<>();
 
                 SilentDropWarningCounter.RowBinder<String> binder =
-                        (s, row) -> {
-                            if (toxicKey.equals(row)) {
-                                throw new SQLException("Data too long", "22001", 1406);
-                            }
-                            processed.add(row);
-                            s.setString(1, row);
-                        };
+                        rejectingBinder(
+                                toxicKey,
+                                new SQLException("Data too long", "22001", 1406),
+                                processed);
 
                 RowFailureHandler<String> onFailure = (row, ex) -> failed.add(row);
 
@@ -415,12 +431,10 @@ class SilentDropWarningCounterTest {
                 List<String> failed = new ArrayList<>();
 
                 SilentDropWarningCounter.RowBinder<String> binder =
-                        (s, row) -> {
-                            if (toxicKey.equals(row)) {
-                                throw new SQLException("FK violation", "23000", 1452);
-                            }
-                            s.setString(1, row);
-                        };
+                        rejectingBinder(
+                                toxicKey,
+                                new SQLException("FK violation", "23000", 1452),
+                                new ArrayList<>());
 
                 when(ps.getWarnings()).thenReturn(null);
 
@@ -512,10 +526,7 @@ class SilentDropWarningCounterTest {
                         .thenReturn(null);
                 List<String> failed = new ArrayList<>();
                 RowFailureHandler<String> onFailure = (row, ex) -> failed.add(row);
-                RowDescriber<String> boom =
-                        row -> {
-                            throw new IllegalStateException("boom");
-                        };
+                RowDescriber<String> boom = throwingDescriber();
 
                 long drops =
                         SilentDropWarningCounter.countDropsPerRowIsolated(

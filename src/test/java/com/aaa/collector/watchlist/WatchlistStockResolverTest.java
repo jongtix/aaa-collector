@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import org.springframework.web.client.RestClientException;
 
 /**
@@ -75,6 +76,20 @@ class WatchlistStockResolverTest {
     /** 건강 키 스냅샷을 1키(isa)로 고정한다. */
     private void singleHealthyKey() {
         when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+    }
+
+    /**
+     * {@code fetchStockInfo(symbol, market, fetcher)} 대역 — 전달된 fetcher를 1회 실제 호출해 게이트 경유 결과를 만든다.
+     * 성공이면 더미 {@link StockInfo}, skip(소진·인터럽트)이면 {@code KisStockInfoClient}처럼 null을 반환한다(graceful
+     * skip).
+     */
+    private static Answer<StockInfo> invokeFetcherOnce() {
+        return inv -> {
+            KisStockInfoClient.StockInfoFetcher fetcher = inv.getArgument(2);
+            BatchResult<KisDomesticStockInfoResponse> r =
+                    fetcher.fetch(uri -> null, "trId", KisDomesticStockInfoResponse.class);
+            return r.isSuccess() ? new StockInfo(AssetType.STOCK, "x", null) : null;
+        };
     }
 
     @Nested
@@ -452,19 +467,7 @@ class WatchlistStockResolverTest {
                     List.of(new KisStockListByGroupResponse.Stock("FS", "AAPL", "NAS", "Apple"));
             singleHealthyKey();
             when(kisStockInfoClient.fetchStockInfo(any(), any(), any()))
-                    .thenAnswer(
-                            inv -> {
-                                KisStockInfoClient.StockInfoFetcher fetcher = inv.getArgument(2);
-                                BatchResult<KisDomesticStockInfoResponse> r =
-                                        fetcher.fetch(
-                                                uri -> null,
-                                                "trId",
-                                                KisDomesticStockInfoResponse.class);
-                                // 소진 → skip → KisStockInfoClient는 null 반환(graceful skip)
-                                return r.isSuccess()
-                                        ? new StockInfo(AssetType.STOCK, "x", null)
-                                        : null;
-                            });
+                    .thenAnswer(invokeFetcherOnce());
             when(guardedKisExecutor.execute(
                             any(LeaseSession.class),
                             any(),
@@ -486,18 +489,7 @@ class WatchlistStockResolverTest {
                     List.of(new KisStockListByGroupResponse.Stock("FS", "AAPL", "NAS", "Apple"));
             singleHealthyKey();
             when(kisStockInfoClient.fetchStockInfo(any(), any(), any()))
-                    .thenAnswer(
-                            inv -> {
-                                KisStockInfoClient.StockInfoFetcher fetcher = inv.getArgument(2);
-                                BatchResult<KisDomesticStockInfoResponse> r =
-                                        fetcher.fetch(
-                                                uri -> null,
-                                                "trId",
-                                                KisDomesticStockInfoResponse.class);
-                                return r.isSuccess()
-                                        ? new StockInfo(AssetType.STOCK, "x", null)
-                                        : null;
-                            });
+                    .thenAnswer(invokeFetcherOnce());
             when(guardedKisExecutor.execute(
                             any(LeaseSession.class),
                             any(),

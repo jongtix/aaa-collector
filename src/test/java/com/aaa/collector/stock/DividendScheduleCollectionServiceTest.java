@@ -34,7 +34,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import org.springframework.web.util.DefaultUriBuilderFactory;
 import org.springframework.web.util.UriBuilder;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -105,6 +107,52 @@ class DividendScheduleCollectionServiceTest {
     private KisDividendScheduleResponse response(
             List<KisDividendScheduleResponse.DividendRow> rows) {
         return new KisDividendScheduleResponse("0", "MCA00000", "정상처리", rows);
+    }
+
+    /** {@code guardedKisExecutor.execute(...)} 호출에 전달된 URI 커스터마이저를 적용해 실제 요청 URI 문자열을 만든다. */
+    private static String requestedUri(InvocationOnMock invocation) {
+        Function<UriBuilder, URI> uriCustomizer = invocation.getArgument(1);
+        return uriCustomizer.apply(UriComponentsBuilder.newInstance()).toString();
+    }
+
+    /**
+     * {@code failingSymbol} 요청에는 {@link InterruptedException}을, 그 외에는 {@code okSymbol} 행 1건을 응답한다.
+     */
+    private Answer<KisDividendScheduleResponse> interruptOn(String failingSymbol, String okSymbol) {
+        return invocation -> {
+            if (requestedUri(invocation).contains("SHT_CD=" + failingSymbol)) {
+                throw new InterruptedException("boom");
+            }
+            return response(List.of(sampleRow(okSymbol)));
+        };
+    }
+
+    /** 요청 URI의 {@code SHT_CD} 값을 그대로 종목코드로 쓰는 행 1건을 응답한다(종목별 응답 분기). */
+    private Answer<KisDividendScheduleResponse> echoRequestedSymbol() {
+        return invocation -> {
+            String symbol =
+                    UriComponentsBuilder.fromUriString(requestedUri(invocation))
+                            .build()
+                            .getQueryParams()
+                            .getFirst("SHT_CD");
+            return response(List.of(sampleRow(symbol)));
+        };
+    }
+
+    /**
+     * {@code insertBatchIsolated(rows, handler)} 대역 — {@code toxicSymbol} 종목 행마다 {@code
+     * handler.onFailure}를 {@code toxicEx}로 호출해 독성 행 격리를 시뮬레이션한다.
+     */
+    private static Answer<Void> failRowsOf(String toxicSymbol, SQLException toxicEx) {
+        return invocation -> {
+            List<CorporateEvent> rows = invocation.getArgument(0);
+            @SuppressWarnings("unchecked")
+            RowFailureHandler<CorporateEvent> handler = invocation.getArgument(1);
+            rows.stream()
+                    .filter(entity -> toxicSymbol.equals(entity.getStock().getSymbol()))
+                    .forEach(entity -> handler.onFailure(entity, toxicEx));
+            return null;
+        };
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -475,15 +523,7 @@ class DividendScheduleCollectionServiceTest {
 
             when(guardedKisExecutor.execute(
                             eq(session), any(), eq(TR_ID), eq(KisDividendScheduleResponse.class)))
-                    .thenAnswer(
-                            invocation -> {
-                                Function<UriBuilder, URI> uriCustomizer = invocation.getArgument(1);
-                                URI uri = uriCustomizer.apply(UriComponentsBuilder.newInstance());
-                                if (uri.toString().contains("SHT_CD=005930")) {
-                                    throw new InterruptedException("boom");
-                                }
-                                return response(List.of(sampleRow("000660")));
-                            });
+                    .thenAnswer(interruptOn("005930", "000660"));
 
             // Act
             DividendCollectionResult result = service.collect("20260601", "20260630");
@@ -676,36 +716,10 @@ class DividendScheduleCollectionServiceTest {
                     .thenReturn(List.of(stock1, stock2, stock3));
             when(guardedKisExecutor.execute(
                             eq(session), any(), eq(TR_ID), eq(KisDividendScheduleResponse.class)))
-                    .thenAnswer(
-                            invocation -> {
-                                Function<UriBuilder, URI> uriCustomizer = invocation.getArgument(1);
-                                URI uri = uriCustomizer.apply(UriComponentsBuilder.newInstance());
-                                String symbol =
-                                        uri.toString().contains("SHT_CD=005930")
-                                                ? "005930"
-                                                : uri.toString().contains("SHT_CD=000660")
-                                                        ? "000660"
-                                                        : "035420";
-                                return response(List.of(sampleRow(symbol)));
-                            });
+                    .thenAnswer(echoRequestedSymbol());
 
             // REQ-INSERT-011: insertBatchIsolated — 005930 독성 행에 대해 콜백 호출 시뮬레이션
-            doAnswer(
-                            invocation -> {
-                                List<CorporateEvent> rows = invocation.getArgument(0);
-                                @SuppressWarnings("unchecked")
-                                RowFailureHandler<CorporateEvent> handler =
-                                        invocation.getArgument(1);
-                                final String toxicSymbol = "005930";
-                                final SQLException toxicEx =
-                                        new SQLException("Data too long", "22001", 1406);
-                                for (CorporateEvent entity : rows) {
-                                    if (toxicSymbol.equals(entity.getStock().getSymbol())) {
-                                        handler.onFailure(entity, toxicEx);
-                                    }
-                                }
-                                return null;
-                            })
+            doAnswer(failRowsOf("005930", new SQLException("Data too long", "22001", 1406)))
                     .when(corporateEventInserter)
                     .insertBatchIsolated(any(), any());
 

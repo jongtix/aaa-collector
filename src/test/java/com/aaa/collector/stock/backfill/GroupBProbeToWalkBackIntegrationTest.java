@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -106,6 +107,55 @@ class GroupBProbeToWalkBackIntegrationTest {
     private void executeWindow(BackfillStatus status, Stock stock) throws InterruptedException {
         FetchEnvelope envelope = executor.fetchWindow(status, stock, session);
         executor.persistWindow(status, stock, envelope);
+    }
+
+    /** {@code fetchWindow} 대역 — 커서(anchor)가 {@code dataStart}보다 미래면 0행, 그 이하면 실데이터 12행을 반환한다. */
+    private static Answer<CreditBalanceFetch> emptyUntil(LocalDate dataStart) {
+        return invocation -> {
+            BackfillStatus resolved = invocation.getArgument(0);
+            LocalDate anchor = resolved.getLastCollectedDate();
+            return anchor.isAfter(dataStart)
+                    ? new CreditBalanceFetch(List.of(), null, 0)
+                    : new CreditBalanceFetch(List.of(), dataStart, 12);
+        };
+    }
+
+    /**
+     * {@code persistWindow} 대역 — 0행이면 {@link BackfillWindowResult#EMPTY}, 아니면 가져온 행 수·최과거일로 결과를
+     * 만든다.
+     */
+    private static Answer<BackfillWindowResult> persistFetchedRows() {
+        return invocation -> {
+            CreditBalanceFetch fetch = invocation.getArgument(2);
+            return fetch.rowCount() == 0
+                    ? BackfillWindowResult.EMPTY
+                    : new BackfillWindowResult(fetch.oldestTradeDate(), fetch.rowCount());
+        };
+    }
+
+    /**
+     * probe 윈도우 1회를 실행하면서 윈도우 전후 불변식을 검증한다 — 실행 전: (b) last_row_count null 유지, IN_PROGRESS 유지, (d)
+     * anchor가 floor보다 미래. 실행 후 여전히 probe 중이면(c) last_collected_date가 과거로 전진.
+     */
+    private void executeProbeWindowAndAssertProgress(
+            BackfillStatus status, Stock stock, LocalDate globalFloor) throws InterruptedException {
+        LocalDate anchorBefore = status.getLastCollectedDate();
+
+        // (b) 실데이터 발견 전까지 last_row_count는 계속 null 유지
+        assertThat(status.getLastRowCount()).as("실데이터 발견 전 last_row_count는 null 유지").isNull();
+        // status는 floor 도달 전까지 IN_PROGRESS 유지(COMPLETED로 오종료되지 않음)
+        assertThat(status.getStatus()).isEqualTo(BackfillStatusType.IN_PROGRESS);
+        // (d) floor(1985-01-04)에 도달하기 전에 실데이터를 찾는다는 전제 — 루프 중 매 anchor가 floor보다 미래
+        assertThat(anchorBefore).as("floor 도달 전 상태").isAfter(globalFloor);
+
+        executeWindow(status, stock);
+
+        if (status.getLastRowCount() == null) {
+            // (c) last_collected_date가 매 회 과거로 전진
+            assertThat(status.getLastCollectedDate())
+                    .as("probe 커서가 매 윈도우 과거로 전진")
+                    .isBefore(anchorBefore);
+        }
     }
 
     @Test
@@ -203,9 +253,6 @@ class GroupBProbeToWalkBackIntegrationTest {
             "AC-6: credit_balance 전용 — listedDate 부재 + 실데이터는 2007-07-12부터만 존재하는 종목이 다회(약 100회+)"
                     + " 빈 probe 윈도우를 거쳐 GROUP_B 전역 플로어(1985-01-04) 도달 전에 실데이터 구간으로 전환됨(단일 전역 플로어"
                     + " 트레이드오프 회귀 방지, §5.5)")
-    @SuppressWarnings(
-            "PMD.UnitTestContainsTooManyAsserts") // 반복 루프 매 회차 불변식(null 유지·IN_PROGRESS 유지·
-    // floor 미도달·과거 전진) + 종료 후 전환 검증(a)(d)을 한 테스트에서 수행 — SPEC-COLLECTOR-BACKFILL-013 AC-6
     void creditBalance_manyEmptyProbeWindows_transitionsToRealDataBeforeGlobalFloor()
             throws InterruptedException {
         // Arrange — listedDate 부재(전역 플로어 1985-01-04 적용 대상), delistedAt도 부재(WLSYNC 미sync 시나리오,
@@ -242,46 +289,16 @@ class GroupBProbeToWalkBackIntegrationTest {
         when(backfillStatusRepository.findById(any())).thenReturn(Optional.of(status));
 
         when(creditBalanceService.fetchWindow(any(), eq(stock), eq(session)))
-                .thenAnswer(
-                        invocation -> {
-                            BackfillStatus resolved = invocation.getArgument(0);
-                            LocalDate anchor = resolved.getLastCollectedDate();
-                            return anchor.isAfter(dataStart)
-                                    ? new CreditBalanceFetch(List.of(), null, 0)
-                                    : new CreditBalanceFetch(List.of(), dataStart, 12);
-                        });
+                .thenAnswer(emptyUntil(dataStart));
         when(creditBalanceService.persistWindow(eq(status), eq(stock), any()))
-                .thenAnswer(
-                        invocation -> {
-                            CreditBalanceFetch fetch = invocation.getArgument(2);
-                            return fetch.rowCount() == 0
-                                    ? BackfillWindowResult.EMPTY
-                                    : new BackfillWindowResult(
-                                            fetch.oldestTradeDate(), fetch.rowCount());
-                        });
+                .thenAnswer(persistFetchedRows());
 
         // Act — 실데이터를 발견할 때까지 loop로 윈도우를 반복 실행(안전상한 300회, 예상 반복 수는 훨씬 적음)
         int windows = 0;
         int safetyLimit = 300;
         while (status.getLastRowCount() == null && windows < safetyLimit) {
-            LocalDate anchorBefore = status.getLastCollectedDate();
-
-            // (b) 실데이터 발견 전까지 last_row_count는 계속 null 유지
-            assertThat(status.getLastRowCount()).as("실데이터 발견 전 last_row_count는 null 유지").isNull();
-            // status는 floor 도달 전까지 IN_PROGRESS 유지(COMPLETED로 오종료되지 않음)
-            assertThat(status.getStatus()).isEqualTo(BackfillStatusType.IN_PROGRESS);
-            // (d) floor(1985-01-04)에 도달하기 전에 실데이터를 찾는다는 전제 — 루프 중 매 anchor가 floor보다 미래
-            assertThat(anchorBefore).as("floor 도달 전 상태").isAfter(globalFloor);
-
-            executeWindow(status, stock);
+            executeProbeWindowAndAssertProgress(status, stock, globalFloor);
             windows++;
-
-            if (status.getLastRowCount() == null) {
-                // (c) last_collected_date가 매 회 과거로 전진
-                assertThat(status.getLastCollectedDate())
-                        .as("probe 커서가 매 윈도우 과거로 전진")
-                        .isBefore(anchorBefore);
-            }
         }
 
         // Assert — 안전 상한이 아니라 실데이터 발견으로 loop가 정상 종료됐음을 확인
