@@ -14,9 +14,6 @@
         <exclude name="UnitTestContainsTooManyAsserts"/>
         <!-- info/warn은 프로덕션에서 항상 활성화 — guard 실익 없으므로 trace,debug만 검사 -->
         <exclude name="GuardLogStatement"/>
-        <!-- PMD 7.30.0 신규 룰. 테스트 내 분기·throw·try 107건(파일 37개)이 있어 Dependabot PMD 범프와
-             분리하기 위해 임시 제외 — 테스트 정리(assertThrows·@AfterEach·스트림 필터) 후 재활성화 예정 -->
-        <exclude name="ControlFlowInTest"/>
     </rule>
     <rule ref="category/java/bestpractices.xml/UnitTestContainsTooManyAsserts">
         <properties>
