@@ -32,6 +32,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -284,6 +285,12 @@ class StockRangeCoveredGapFillerTest {
     @DisplayName("인터럽트 전파")
     class InterruptPropagation {
 
+        /** 앞선 단언 실패로 플래그 소비 단언에 도달하지 못해도 인터럽트 상태가 다음 테스트로 새지 않도록 정리한다. */
+        @AfterEach
+        void clearInterruptFlag() {
+            Thread.interrupted();
+        }
+
         @Test
         @DisplayName("fetchWindow InterruptedException — 인터럽트 플래그 복원 + 언체크 예외로 전파")
         void interruptedException_restoresFlagAndWrapsUnchecked() throws InterruptedException {
@@ -294,13 +301,10 @@ class StockRangeCoveredGapFillerTest {
             when(domesticOhlcvService.fetchWindow(any(), any(), eq(stock), eq(session)))
                     .thenThrow(new InterruptedException("시뮬레이션"));
 
-            try {
-                assertThatThrownBy(() -> filler(status, stock).persistStep(cursor))
-                        .isInstanceOf(IllegalStateException.class)
-                        .hasCauseInstanceOf(InterruptedException.class);
-            } finally {
-                assertThat(Thread.interrupted()).isTrue(); // 플래그 복원 확인 후 소비(다음 테스트 오염 방지)
-            }
+            assertThatThrownBy(() -> filler(status, stock).persistStep(cursor))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasCauseInstanceOf(InterruptedException.class);
+            assertThat(Thread.interrupted()).isTrue(); // 플래그 복원 확인 후 소비(다음 테스트 오염 방지)
         }
     }
 
