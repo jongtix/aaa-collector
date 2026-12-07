@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -42,6 +43,16 @@ class AllAccountsTaskRunnerTest {
         appender.stop();
     }
 
+    /** 계좌 A에서는 {@link IllegalStateException}을 던지고, 그 외 계좌는 {@code visited}에 별칭을 기록하는 작업. */
+    private static Consumer<KisAccountCredential> failOnAccountA(Set<String> visited) {
+        return c -> {
+            if (ACCOUNT_A.equals(c)) {
+                throw new IllegalStateException("boom");
+            }
+            visited.add(c.alias());
+        };
+    }
+
     @Test
     @DisplayName("모든 계좌에 대해 작업을 1회씩 수행하고 시작·완료 로그를 남긴다")
     void run_executesTaskForEveryAccount() {
@@ -62,15 +73,7 @@ class AllAccountsTaskRunnerTest {
 
         // Act
         AllAccountsTaskRunner.run(
-                logger,
-                "작업",
-                List.of(ACCOUNT_A, ACCOUNT_B),
-                c -> {
-                    if (ACCOUNT_A.equals(c)) {
-                        throw new IllegalStateException("boom");
-                    }
-                    visited.add(c.alias());
-                });
+                logger, "작업", List.of(ACCOUNT_A, ACCOUNT_B), failOnAccountA(visited));
 
         // Assert
         assertThat(visited).containsExactly("b");

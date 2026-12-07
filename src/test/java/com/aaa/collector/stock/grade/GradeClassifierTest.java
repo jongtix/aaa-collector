@@ -258,12 +258,7 @@ class GradeClassifierTest {
 
         @Test
         @DisplayName("N개 Virtual Thread 동시 호출 결과 == 순차 호출 결과")
-        @SuppressWarnings({
-            "PMD.AvoidSynchronizedStatement",
-            "PMD.AvoidCatchingGenericException",
-            "PMD.AvoidThrowingRawExceptionTypes"
-        })
-        void classify_concurrentCalls_deterministicResults() throws InterruptedException {
+        void classify_concurrentCalls_deterministicResults() throws Exception {
             // Arrange
             List<GradeInput> inputs =
                     List.of(
@@ -279,44 +274,34 @@ class GradeClassifierTest {
             int threadCount = 20;
             CountDownLatch startLatch = new CountDownLatch(1);
             List<List<Grade>> concurrentResults = new ArrayList<>();
-            for (int i = 0; i < threadCount; i++) {
-                concurrentResults.add(new ArrayList<>());
-            }
 
             // Act
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                List<Future<?>> futures = new ArrayList<>();
+                List<Future<List<Grade>>> futures = new ArrayList<>();
                 for (int t = 0; t < threadCount; t++) {
-                    final int idx = t;
-                    futures.add(
-                            executor.submit(
-                                    () -> {
-                                        try {
-                                            startLatch.await();
-                                        } catch (InterruptedException e) {
-                                            Thread.currentThread().interrupt();
-                                        }
-                                        List<Grade> results =
-                                                inputs.stream().map(classifier::classify).toList();
-                                        synchronized (concurrentResults) {
-                                            concurrentResults.set(idx, results);
-                                        }
-                                    }));
+                    futures.add(executor.submit(() -> classifyAfterLatch(startLatch, inputs)));
                 }
                 startLatch.countDown();
-                for (Future<?> f : futures) {
-                    try {
-                        f.get();
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
+                for (Future<List<Grade>> f : futures) {
+                    concurrentResults.add(f.get());
                 }
             }
 
             // Assert
+            assertThat(concurrentResults).hasSize(threadCount);
             for (List<Grade> result : concurrentResults) {
                 assertThat(result).isEqualTo(sequentialResults);
             }
+        }
+
+        /** 동시 출발 래치가 열릴 때까지 대기한 뒤 {@code inputs}를 순서대로 분류한 결과를 반환한다. */
+        private List<Grade> classifyAfterLatch(CountDownLatch startLatch, List<GradeInput> inputs) {
+            try {
+                startLatch.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return inputs.stream().map(classifier::classify).toList();
         }
     }
 }

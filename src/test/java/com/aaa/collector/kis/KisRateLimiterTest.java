@@ -39,28 +39,45 @@ class KisRateLimiterTest {
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (int i = 0; i < threadCount; i++) {
                     executor.submit(
-                            () -> {
-                                allStarted.countDown();
-                                try {
-                                    allStarted.await();
-                                    limiter.consume();
-                                    int c = concurrent.incrementAndGet();
-                                    maxConcurrent.accumulateAndGet(c, Math::max);
-                                    Thread.sleep(50);
-                                } catch (InterruptedException e) {
-                                    Thread.currentThread().interrupt();
-                                } finally {
-                                    concurrent.decrementAndGet();
-                                    limiter.release();
-                                    allDone.countDown();
-                                }
-                            });
+                            () ->
+                                    consumeAndHold(
+                                            limiter,
+                                            allStarted,
+                                            allDone,
+                                            concurrent,
+                                            maxConcurrent));
                 }
                 boolean completed = allDone.await(5, TimeUnit.SECONDS);
 
                 // Assert
                 assertThat(completed).as("all threads completed within timeout").isTrue();
                 assertThat(maxConcurrent.get()).isLessThanOrEqualTo(3);
+            }
+        }
+
+        /**
+         * 동시성 제한 검증용 워커 본문 — 전원 출발 래치를 맞춘 뒤 토큰을 얻고, 동시 진행 수 최댓값을 기록하며 50ms 점유한다. 성공·인터럽트와 무관하게 진행 수
+         * 감소·release·완료 래치 해제를 보장한다.
+         */
+        private void consumeAndHold(
+                KisRateLimiter limiter,
+                CountDownLatch allStarted,
+                CountDownLatch allDone,
+                AtomicInteger concurrent,
+                AtomicInteger maxConcurrent) {
+            allStarted.countDown();
+            try {
+                allStarted.await();
+                limiter.consume();
+                int c = concurrent.incrementAndGet();
+                maxConcurrent.accumulateAndGet(c, Math::max);
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                concurrent.decrementAndGet();
+                limiter.release();
+                allDone.countDown();
             }
         }
     }

@@ -186,10 +186,8 @@ class KisTokenServiceTest {
                 .thenThrow(new RuntimeException("persistent error"));
 
         // Act
-        try {
-            serviceWithCountingSleeper.issueOne(credential);
-        } catch (KisTokenIssueException ignored) {
-        }
+        assertThatThrownBy(() -> serviceWithCountingSleeper.issueOne(credential))
+                .isInstanceOf(KisTokenIssueException.class);
 
         // Assert
         assertThat(sleeperCallCount.get()).isEqualTo(2);
@@ -214,10 +212,8 @@ class KisTokenServiceTest {
                 .thenThrow(new RuntimeException("persistent error"));
 
         // Act
-        try {
-            serviceWithCapturingSleeper.issueOne(credential);
-        } catch (KisTokenIssueException ignored) {
-        }
+        assertThatThrownBy(() -> serviceWithCapturingSleeper.issueOne(credential))
+                .isInstanceOf(KisTokenIssueException.class);
 
         // Assert: delay(0,1000)=1000ms, delay(1,1000)=2000ms
         assertThat(capturedDelays).hasSize(2);
@@ -291,10 +287,8 @@ class KisTokenServiceTest {
                 .thenThrow(new RuntimeException("persistent error"));
 
         // Act
-        try {
-            kisTokenService.issueOne(credential);
-        } catch (KisTokenIssueException ignored) {
-        }
+        assertThatThrownBy(() -> kisTokenService.issueOne(credential))
+                .isInstanceOf(KisTokenIssueException.class);
 
         // Assert
         verify(safeModeManager, never()).resetBackoff(any());
@@ -437,14 +431,9 @@ class KisTokenServiceTest {
         Thread testThread =
                 Thread.ofVirtual()
                         .start(
-                                () -> {
-                                    try {
-                                        serviceWithInterruptibleLock.issueOne(credential);
-                                    } catch (KisTokenIssueException ignored) {
-                                        interruptRestored.set(
-                                                Thread.currentThread().isInterrupted());
-                                    }
-                                });
+                                () ->
+                                        issueAndCaptureInterruptFlag(
+                                                serviceWithInterruptibleLock, interruptRestored));
         testThread.join(5000);
 
         // Assert
@@ -602,20 +591,11 @@ class KisTokenServiceTest {
 
     @Test
     @DisplayName("sleepBeforeRetry — sleep 중 인터럽트 수신 시 인터럽트 플래그 복원 후 KisTokenIssueException 발생")
-    void sleepBeforeRetry_interruptedDuringSleep_restoresInterruptFlagAndThrowsException() {
+    void sleepBeforeRetry_interruptedDuringSleep_restoresInterruptFlagAndThrowsException()
+            throws InterruptedException {
         // Arrange
         // sleeper가 InterruptedException을 던지는 KisTokenService 인스턴스 생성
-        KisTokenService serviceWithInterruptibleSleeper =
-                new KisTokenService(
-                        kisProperties,
-                        kisTokenClient,
-                        kisTokenRepository,
-                        safeModeManager,
-                        millis -> {
-                            throw new InterruptedException("테스트용 인터럽트");
-                        },
-                        FIXED_CLOCK,
-                        key -> new ReentrantLock());
+        KisTokenService serviceWithInterruptibleSleeper = serviceWithInterruptingSleeper();
 
         // 첫 번째 시도 실패 → sleepBeforeRetry 호출 → InterruptedException 발생 경로
         when(kisTokenClient.requestToken(credential))
@@ -627,20 +607,12 @@ class KisTokenServiceTest {
         Thread testThread =
                 Thread.ofVirtual()
                         .start(
-                                () -> {
-                                    try {
-                                        serviceWithInterruptibleSleeper.issueOne(credential);
-                                    } catch (KisTokenIssueException ex) {
-                                        interruptRestored.set(
-                                                Thread.currentThread().isInterrupted());
-                                    }
-                                });
+                                () ->
+                                        issueAndCaptureInterruptFlag(
+                                                serviceWithInterruptibleSleeper,
+                                                interruptRestored));
 
-        try {
-            testThread.join(5000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        testThread.join(5000);
 
         // Assert
         assertThat(interruptRestored.get()).isTrue();
@@ -946,15 +918,8 @@ class KisTokenServiceTest {
         Thread lazyThread = new Thread(() -> lazyResult.set(service.getValidToken("test")));
 
         // Act: 지연 발급 스레드가 잠금 대기 상태임을 확인한 뒤에만 래치를 푼다(공허 통과 방지)
-        Thread.State lazyStateBeforeRelease;
-        try {
-            lazyThread.start();
-            await().atMost(Duration.ofSeconds(5))
-                    .until(() -> sharedLock.hasQueuedThread(lazyThread));
-            lazyStateBeforeRelease = lazyThread.getState();
-        } finally {
-            releaseKis.countDown();
-        }
+        Thread.State lazyStateBeforeRelease =
+                startAndCaptureQueuedState(lazyThread, sharedLock, releaseKis);
         forcedThread.join(5000);
         lazyThread.join(5000);
 
@@ -1076,5 +1041,48 @@ class KisTokenServiceTest {
     private KisTokenResponse tokenResponse(String token, LocalDateTime expiredAt) {
         return new KisTokenResponse(
                 token, "Bearer", 86_400, expiredAt.format(TOKEN_TIME_FORMATTER));
+    }
+
+    /** sleep 호출 즉시 {@link InterruptedException}을 던지는 sleeper를 주입한 KisTokenService. */
+    private KisTokenService serviceWithInterruptingSleeper() {
+        return new KisTokenService(
+                kisProperties,
+                kisTokenClient,
+                kisTokenRepository,
+                safeModeManager,
+                millis -> {
+                    throw new InterruptedException("테스트용 인터럽트");
+                },
+                FIXED_CLOCK,
+                key -> new ReentrantLock());
+    }
+
+    /**
+     * {@code service.issueOne(credential)}을 호출하고, {@link KisTokenIssueException}이 전파된 시점의 현재 스레드
+     * 인터럽트 플래그를 {@code interruptRestored}에 기록한다(별도 스레드에서 실행해 테스트 스레드 플래그 오염을 막는다).
+     */
+    private void issueAndCaptureInterruptFlag(
+            KisTokenService service, AtomicBoolean interruptRestored) {
+        try {
+            service.issueOne(credential);
+        } catch (KisTokenIssueException ex) {
+            interruptRestored.set(Thread.currentThread().isInterrupted());
+        }
+    }
+
+    /**
+     * {@code lazyThread}를 시작해 {@code sharedLock} 대기열에 들어간 것을 확인한 뒤 그 시점의 스레드 상태를 반환한다. 대기 확인이 실패해도
+     * {@code releaseKis}는 반드시 해제해 강제 발급 스레드가 영구 대기하지 않게 한다.
+     */
+    private static Thread.State startAndCaptureQueuedState(
+            Thread lazyThread, ReentrantLock sharedLock, CountDownLatch releaseKis) {
+        try {
+            lazyThread.start();
+            await().atMost(Duration.ofSeconds(5))
+                    .until(() -> sharedLock.hasQueuedThread(lazyThread));
+            return lazyThread.getState();
+        } finally {
+            releaseKis.countDown();
+        }
     }
 }

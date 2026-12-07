@@ -432,18 +432,23 @@ class CatchUpRunnerTest {
             CatchUpRunner runner = buildRunner(clock, defaultProperties());
 
             for (CatchUpUnit unit : units) {
-                try {
-                    CatchUpDecision decision = runner.evaluate(unit, now);
-                    if (decision.shouldRun()) {
-                        runner.runWithTimeout(unit);
-                    }
-                } catch (RuntimeException ignored) { // NOPMD.AvoidCatchingGenericException
-                    // AC-10: 예외가 for-loop 밖으로 전파되면 안 됨
-                }
+                evaluateAndRunIsolated(runner, unit, now);
             }
 
             // Assert: 두 번째 단위는 실행됨
             verify(secondTrigger, atLeastOnce()).run();
+        }
+
+        /** 단위 1개를 평가해 재실행 대상이면 실행한다. 단위 예외는 삼켜 다음 단위로 진행한다(AC-10 per-unit 격리). */
+        private void evaluateAndRunIsolated(CatchUpRunner runner, CatchUpUnit unit, Instant now) {
+            try {
+                CatchUpDecision decision = runner.evaluate(unit, now);
+                if (decision.shouldRun()) {
+                    runner.runWithTimeout(unit);
+                }
+            } catch (RuntimeException ignored) { // NOPMD.AvoidCatchingGenericException
+                // AC-10: 예외가 for-loop 밖으로 전파되면 안 됨
+            }
         }
     }
 

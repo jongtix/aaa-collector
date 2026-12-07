@@ -230,17 +230,7 @@ class KeyLeaseRegistryTest {
             int tasks = 300;
             Thread[] workers = new Thread[tasks];
             for (int i = 0; i < tasks; i++) {
-                workers[i] =
-                        Thread.ofVirtual()
-                                .start(
-                                        () -> {
-                                            KeyLease lease = session.lease().orElseThrow();
-                                            try {
-                                                Thread.onSpinWait();
-                                            } finally {
-                                                lease.release();
-                                            }
-                                        });
+                workers[i] = Thread.ofVirtual().start(() -> leaseSpinAndRelease(session));
             }
             for (Thread worker : workers) {
                 worker.join();
@@ -251,6 +241,16 @@ class KeyLeaseRegistryTest {
             assertThat(session.inUseCount("isa")).isZero();
             assertThat(session.inUseCount("gold")).isZero();
             assertThat(session.inUseCount("pension")).isZero();
+        }
+
+        /** 키 1개를 lease해 잠시 점유한 뒤 finally로 반드시 release하는 워커 본문(호출부 계약 재현). */
+        private void leaseSpinAndRelease(LeaseSession session) {
+            KeyLease lease = session.lease().orElseThrow();
+            try {
+                Thread.onSpinWait();
+            } finally {
+                lease.release();
+            }
         }
     }
 }

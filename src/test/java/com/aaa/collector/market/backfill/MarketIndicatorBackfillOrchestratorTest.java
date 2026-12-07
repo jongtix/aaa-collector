@@ -33,6 +33,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -582,6 +583,12 @@ class MarketIndicatorBackfillOrchestratorTest {
             "USDKRW 백필 rate limiter 통합 (SPEC-COLLECTOR-MARKETIND-007 AC-02, AC-03, AC-07, AC-10)")
     class RateLimiterIntegration {
 
+        /** 인터럽트 경로 테스트가 남긴 인터럽트 상태가 이후 테스트로 새지 않도록 정리한다. */
+        @AfterEach
+        void clearInterruptFlag() {
+            Thread.interrupted();
+        }
+
         @Test
         @DisplayName(
                 "매 발행 호출 전 consume() → fetchDailyForBackfill 순서·횟수 일치 (AC-03, REQ-005, REQ-007)")
@@ -688,18 +695,14 @@ class MarketIndicatorBackfillOrchestratorTest {
                     .consume();
             when(backfillStatusRepository.findById(2L)).thenReturn(Optional.of(mockManaged));
 
-            try {
-                assertThatCode(orchestrator::runBackfill).doesNotThrowAnyException();
+            // 인터럽트 상태 정리는 @AfterEach(clearInterruptFlag)가 담당
+            assertThatCode(orchestrator::runBackfill).doesNotThrowAnyException();
 
-                // consume() 실패 — fetchDailyForBackfill·release() 모두 도달하지 않음
-                verify(koreaeximExchangeRateClient, never()).fetchDailyForBackfill(any());
-                verify(koreaeximBackfillRateLimiter, never()).release();
-                // 인터럽트가 조용히 삼켜지지 않고 실패로 표면화됨(IN_PROGRESS로 기록)
-                verify(mockManaged).fail(eq(BackfillStatusType.IN_PROGRESS), anyString());
-            } finally {
-                // 이후 테스트에 인터럽트 상태가 새지 않도록 정리
-                Thread.interrupted();
-            }
+            // consume() 실패 — fetchDailyForBackfill·release() 모두 도달하지 않음
+            verify(koreaeximExchangeRateClient, never()).fetchDailyForBackfill(any());
+            verify(koreaeximBackfillRateLimiter, never()).release();
+            // 인터럽트가 조용히 삼켜지지 않고 실패로 표면화됨(IN_PROGRESS로 기록)
+            verify(mockManaged).fail(eq(BackfillStatusType.IN_PROGRESS), anyString());
         }
 
         @Test
@@ -713,15 +716,11 @@ class MarketIndicatorBackfillOrchestratorTest {
                     .consume();
             when(backfillStatusRepository.findById(2L)).thenReturn(Optional.of(mockManaged));
 
-            try {
-                orchestrator.runBackfill();
+            // 인터럽트 상태 정리는 @AfterEach(clearInterruptFlag)가 담당
+            orchestrator.runBackfill();
 
-                // 인터럽트 상태 복원(REQ-008) — KisRateLimiter 계약과 동일하게 조용히 삼키지 않는다.
-                assertThat(Thread.currentThread().isInterrupted()).isTrue();
-            } finally {
-                // 이후 테스트에 인터럽트 상태가 새지 않도록 정리
-                Thread.interrupted();
-            }
+            // 인터럽트 상태 복원(REQ-008) — KisRateLimiter 계약과 동일하게 조용히 삼키지 않는다.
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
         }
     }
 }

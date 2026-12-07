@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,48 @@ class KoreaeximBackfillRateLimiterTest {
         @Override
         public boolean isWallClockBased() {
             return false;
+        }
+    }
+
+    /**
+     * 동시성 제한 검증용 워커 본문 — 전원 출발 래치를 맞춘 뒤 토큰을 얻고, 동시 진행 수 최댓값을 기록하며 50ms 점유한다. 성공·인터럽트와 무관하게 진행 수
+     * 감소·release·완료 래치 해제를 보장한다.
+     */
+    private static void consumeAndHold(
+            KoreaeximBackfillRateLimiter limiter,
+            CountDownLatch allStarted,
+            CountDownLatch allDone,
+            AtomicInteger concurrent,
+            AtomicInteger maxConcurrent) {
+        allStarted.countDown();
+        try {
+            allStarted.await();
+            limiter.consume();
+            int c = concurrent.incrementAndGet();
+            maxConcurrent.accumulateAndGet(c, Math::max);
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            concurrent.decrementAndGet();
+            limiter.release();
+            allDone.countDown();
+        }
+    }
+
+    /**
+     * 인터럽트 계약 검증용 워커 본문 — {@code consume()} 성공 시 {@code releaseCallCount}를 증가시키고, {@link
+     * InterruptedException}이 전파되면 {@code caught}에 기록한다.
+     */
+    private static void consumeAndRecord(
+            KoreaeximBackfillRateLimiter limiter,
+            AtomicInteger releaseCallCount,
+            AtomicReference<Throwable> caught) {
+        try {
+            limiter.consume();
+            releaseCallCount.incrementAndGet();
+        } catch (InterruptedException e) {
+            caught.set(e);
         }
     }
 
@@ -120,12 +163,11 @@ class KoreaeximBackfillRateLimiterTest {
             KoreaeximBackfillRateLimiter limiter = new KoreaeximBackfillRateLimiter(config, clock);
             Bucket bucket = limiter.getBucket();
 
-            int granted = 0;
-            for (int i = 0; i < 30; i++) {
-                if (bucket.tryConsume(1)) {
-                    granted++;
-                }
-            }
+            long granted =
+                    IntStream.range(0, 30)
+                            .mapToObj(i -> bucket.tryConsume(1))
+                            .filter(Boolean::booleanValue)
+                            .count();
 
             // t=0 고정 상태에서는 capacity(3)만큼만 부여되고, 이후 요청은 모두 거부된다(추가 시간 경과 없음).
             assertThat(granted).isEqualTo(3);
@@ -176,22 +218,13 @@ class KoreaeximBackfillRateLimiterTest {
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (int i = 0; i < threadCount; i++) {
                     executor.submit(
-                            () -> {
-                                allStarted.countDown();
-                                try {
-                                    allStarted.await();
-                                    limiter.consume();
-                                    int c = concurrent.incrementAndGet();
-                                    maxConcurrent.accumulateAndGet(c, Math::max);
-                                    Thread.sleep(50);
-                                } catch (InterruptedException e) {
-                                    Thread.currentThread().interrupt();
-                                } finally {
-                                    concurrent.decrementAndGet();
-                                    limiter.release();
-                                    allDone.countDown();
-                                }
-                            });
+                            () ->
+                                    consumeAndHold(
+                                            limiter,
+                                            allStarted,
+                                            allDone,
+                                            concurrent,
+                                            maxConcurrent));
                 }
                 boolean completed = allDone.await(5, TimeUnit.SECONDS);
 
@@ -219,16 +252,7 @@ class KoreaeximBackfillRateLimiterTest {
 
             AtomicReference<Throwable> caught = new AtomicReference<>();
             AtomicInteger releaseCallCount = new AtomicInteger(0);
-            Thread worker =
-                    new Thread(
-                            () -> {
-                                try {
-                                    limiter.consume();
-                                    releaseCallCount.incrementAndGet();
-                                } catch (InterruptedException e) {
-                                    caught.set(e);
-                                }
-                            });
+            Thread worker = new Thread(() -> consumeAndRecord(limiter, releaseCallCount, caught));
 
             // Act: worker가 토큰 대기(blocking)에 진입한 뒤 인터럽트
             worker.start();

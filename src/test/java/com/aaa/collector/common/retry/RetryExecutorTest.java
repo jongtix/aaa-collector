@@ -13,6 +13,7 @@ import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.token.KisApiResponseException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -51,6 +52,61 @@ class RetryExecutorTest {
         return new RetryExecutor(maxAttempts, 500L, sleeper, KIS_DEFAULT_RETRYABLE);
     }
 
+    /** 호출될 때마다 {@code callCount}를 증가시킨 뒤 {@code failure}가 만든 예외를 던지는 작업. */
+    private static <T> RetryExecutor.ThrowingSupplier<T> countingFailure(
+            AtomicInteger callCount, Supplier<? extends RuntimeException> failure) {
+        return () -> {
+            callCount.incrementAndGet();
+            throw failure.get();
+        };
+    }
+
+    /** 호출될 때마다 {@code failure}가 만든 예외를 던지는 작업(호출 횟수 미집계). */
+    private static <T> RetryExecutor.ThrowingSupplier<T> alwaysFailing(
+            Supplier<? extends RuntimeException> failure) {
+        return () -> {
+            throw failure.get();
+        };
+    }
+
+    /** EGW00201 레이트리밋 예외를 새로 만든다. */
+    private static KisRateLimitException rateLimit() {
+        return new KisRateLimitException("alias", "EGW00201");
+    }
+
+    /** 1회차에는 {@link KisRateLimitException}을 던지고 2회차부터 {@code result}를 반환하는 작업. */
+    private static <T> RetryExecutor.ThrowingSupplier<T> failFirstThenReturn(
+            AtomicInteger callCount, T result) {
+        return () -> {
+            if (callCount.incrementAndGet() == FIRST_ATTEMPT) {
+                throw rateLimit();
+            }
+            return result;
+        };
+    }
+
+    /** {@code sleep} 호출 즉시 {@link InterruptedException}을 던지는 Sleeper. */
+    private static Sleeper interruptingSleeper() {
+        return millis -> {
+            throw new InterruptedException("테스트용 인터럽트");
+        };
+    }
+
+    /**
+     * 항상 재시도 가능 예외를 던지는 작업을 {@code executor}로 실행하고, {@link InterruptedException}이 전파된 시점에 현재 스레드의
+     * 인터럽트 플래그가 복원되어 있으면 {@code interruptFlagRestored}를 1로 설정한다.
+     */
+    private static void executeAndCaptureInterruptFlag(
+            RetryExecutor executor, AtomicInteger interruptFlagRestored) {
+        try {
+            executor.execute(alwaysFailing(RetryExecutorTest::rateLimit));
+        } catch (InterruptedException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                interruptFlagRestored.set(1);
+            }
+        }
+    }
+
     // ── AC-1.1: KisRateLimitException(EGW00201) retryable ─────────────────────
 
     @Nested
@@ -66,13 +122,7 @@ class RetryExecutorTest {
             KisRateLimitException ex = new KisRateLimitException("alias", "EGW00201");
 
             // Act & Assert
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                callCount.incrementAndGet();
-                                                throw ex;
-                                            }))
+            assertThatThrownBy(() -> executor.execute(countingFailure(callCount, () -> ex)))
                     .isSameAs(ex);
 
             assertThat(callCount.get()).isEqualTo(3);
@@ -97,10 +147,9 @@ class RetryExecutorTest {
             assertThatThrownBy(
                             () ->
                                     executor.execute(
-                                            () -> {
-                                                callCount.incrementAndGet();
-                                                throw new RestClientException("서버 오류");
-                                            }))
+                                            countingFailure(
+                                                    callCount,
+                                                    () -> new RestClientException("서버 오류"))))
                     .isInstanceOf(RestClientException.class);
 
             assertThat(callCount.get()).isEqualTo(3);
@@ -129,13 +178,7 @@ class RetryExecutorTest {
                             null);
 
             // Act & Assert
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                callCount.incrementAndGet();
-                                                throw ex;
-                                            }))
+            assertThatThrownBy(() -> executor.execute(countingFailure(callCount, () -> ex)))
                     .isInstanceOf(RestClientResponseException.class);
 
             assertThat(callCount.get()).isEqualTo(3);
@@ -156,13 +199,7 @@ class RetryExecutorTest {
             KisApiResponseException ex = new KisApiResponseException("alias", "검증 실패");
 
             // Act & Assert
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                throw ex;
-                                            }))
-                    .isSameAs(ex);
+            assertThatThrownBy(() -> executor.execute(alwaysFailing(() -> ex))).isSameAs(ex);
 
             verify(sleeper, never()).sleep(anyLong());
         }
@@ -178,10 +215,11 @@ class RetryExecutorTest {
             assertThatThrownBy(
                             () ->
                                     executor.execute(
-                                            () -> {
-                                                callCount.incrementAndGet();
-                                                throw new KisApiResponseException("alias", "검증 실패");
-                                            }))
+                                            countingFailure(
+                                                    callCount,
+                                                    () ->
+                                                            new KisApiResponseException(
+                                                                    "alias", "검증 실패"))))
                     .isInstanceOf(KisApiResponseException.class);
 
             assertThat(callCount.get()).isEqualTo(1);
@@ -205,11 +243,11 @@ class RetryExecutorTest {
             assertThatThrownBy(
                             () ->
                                     executor.execute(
-                                            () -> {
-                                                callCount.incrementAndGet();
-                                                throw new KisApiBusinessException(
-                                                        "1", "EGW00123", "비즈니스 오류");
-                                            }))
+                                            countingFailure(
+                                                    callCount,
+                                                    () ->
+                                                            new KisApiBusinessException(
+                                                                    "1", "EGW00123", "비즈니스 오류"))))
                     .isInstanceOf(KisApiBusinessException.class);
 
             assertThat(callCount.get()).isEqualTo(1);
@@ -253,14 +291,7 @@ class RetryExecutorTest {
             String expected = "성공 결과";
 
             // Act
-            String result =
-                    executor.execute(
-                            () -> {
-                                if (callCount.incrementAndGet() == FIRST_ATTEMPT) {
-                                    throw new KisRateLimitException("alias", "EGW00201");
-                                }
-                                return expected;
-                            });
+            String result = executor.execute(failFirstThenReturn(callCount, expected));
 
             // Assert
             assertThat(result).isEqualTo(expected);
@@ -283,13 +314,7 @@ class RetryExecutorTest {
             RetryExecutor executor = new RetryExecutor(3, 500L, spySleeper, KIS_DEFAULT_RETRYABLE);
 
             // Act: 3회 모두 실패하여 2번 sleep 발생
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                throw new KisRateLimitException(
-                                                        "alias", "EGW00201");
-                                            }))
+            assertThatThrownBy(() -> executor.execute(alwaysFailing(RetryExecutorTest::rateLimit)))
                     .isInstanceOf(KisRateLimitException.class);
 
             // Assert: delay(0,500)=500ms, delay(1,500)=1000ms
@@ -309,31 +334,17 @@ class RetryExecutorTest {
         @DisplayName("Sleeper sleep 중 InterruptedException — 플래그 복원 후 전파")
         void sleepInterrupted_restoresFlagAndPropagates() throws InterruptedException {
             // Arrange
-            Sleeper interruptibleSleeper =
-                    millis -> {
-                        throw new InterruptedException("테스트용 인터럽트");
-                    };
             RetryExecutor executor =
-                    new RetryExecutor(3, 500L, interruptibleSleeper, KIS_DEFAULT_RETRYABLE);
+                    new RetryExecutor(3, 500L, interruptingSleeper(), KIS_DEFAULT_RETRYABLE);
             AtomicInteger interruptFlagRestored = new AtomicInteger(0);
 
             // Act: 가상 스레드에서 실행하여 인터럽트 플래그 복원 검증
             Thread testThread =
                     Thread.ofVirtual()
                             .start(
-                                    () -> {
-                                        try {
-                                            executor.execute(
-                                                    () -> {
-                                                        throw new KisRateLimitException(
-                                                                "alias", "EGW00201");
-                                                    });
-                                        } catch (InterruptedException e) {
-                                            if (Thread.currentThread().isInterrupted()) {
-                                                interruptFlagRestored.set(1);
-                                            }
-                                        }
-                                    });
+                                    () ->
+                                            executeAndCaptureInterruptFlag(
+                                                    executor, interruptFlagRestored));
 
             testThread.join(5000);
 
@@ -355,13 +366,7 @@ class RetryExecutorTest {
             RetryExecutor executor = executorWithMaxAttempts(3);
 
             // Act
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                throw new KisRateLimitException(
-                                                        "alias", "EGW00201");
-                                            }))
+            assertThatThrownBy(() -> executor.execute(alwaysFailing(RetryExecutorTest::rateLimit)))
                     .isInstanceOf(KisRateLimitException.class);
 
             // Assert
@@ -375,13 +380,7 @@ class RetryExecutorTest {
             RetryExecutor executor = executorWithMaxAttempts(2);
 
             // Act
-            assertThatThrownBy(
-                            () ->
-                                    executor.execute(
-                                            () -> {
-                                                throw new KisRateLimitException(
-                                                        "alias", "EGW00201");
-                                            }))
+            assertThatThrownBy(() -> executor.execute(alwaysFailing(RetryExecutorTest::rateLimit)))
                     .isInstanceOf(KisRateLimitException.class);
 
             // Assert: maxAttempts=2 → 1회 sleep
