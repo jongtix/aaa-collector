@@ -27,7 +27,6 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -82,6 +81,24 @@ class KisWebSocketSessionTest {
                         sleeper,
                         clock);
         session.connect(WS_URL);
+    }
+
+    /**
+     * {@link KisWebSocketSession} 로거에 새 appender를 붙인 채 {@code action}을 실행하고, 수집된 로그를 담은 appender를
+     * 반환한다. 실행 결과와 무관하게 appender는 반드시 분리·정지한다.
+     */
+    private static ListAppender<ILoggingEvent> captureSessionLogs(Runnable action) {
+        Logger sessionLogger = (Logger) LoggerFactory.getLogger(KisWebSocketSession.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        sessionLogger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            sessionLogger.detachAppender(appender);
+            appender.stop();
+        }
+        return appender;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -489,37 +506,27 @@ class KisWebSocketSessionTest {
         @DisplayName("AC-2: 워치독 강제 재연결 시 WARN 이상 로그에 alias 포함")
         void idleExceedsThreshold_logsWarnWithAlias() throws Exception {
             // Arrange
-            Logger sessionLogger = (Logger) LoggerFactory.getLogger(KisWebSocketSession.class);
-            ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
-            listAppender.start();
-            sessionLogger.addAppender(listAppender);
-            try {
-                Instant now = Instant.parse("2026-09-28T02:00:00Z");
-                Instant lastReceived = now.minusSeconds(90);
-                when(clock.instant()).thenReturn(now);
-                when(messageHandler.getLastMessageReceivedAt()).thenReturn(lastReceived);
-                when(marketSchedule.isDomesticOpen(any())).thenReturn(true);
-                when(marketSchedule.isOverseasOpen(any())).thenReturn(false);
-                ZonedDateTime nowZoned = now.atZone(ZoneId.of("Asia/Seoul"));
+            Instant now = Instant.parse("2026-09-28T02:00:00Z");
+            Instant lastReceived = now.minusSeconds(90);
+            when(clock.instant()).thenReturn(now);
+            when(messageHandler.getLastMessageReceivedAt()).thenReturn(lastReceived);
+            when(marketSchedule.isDomesticOpen(any())).thenReturn(true);
+            when(marketSchedule.isOverseasOpen(any())).thenReturn(false);
+            ZonedDateTime nowZoned = now.atZone(ZoneId.of("Asia/Seoul"));
 
-                // Act
-                session.checkIdleWatchdog(IDLE_THRESHOLD, nowZoned);
+            // Act
+            ListAppender<ILoggingEvent> listAppender =
+                    captureSessionLogs(() -> session.checkIdleWatchdog(IDLE_THRESHOLD, nowZoned));
 
-                // Assert
-                boolean hasExpectedWarnLog =
-                        listAppender.list.stream()
-                                .anyMatch(
-                                        event ->
-                                                event.getLevel() == Level.WARN
-                                                        && event.getFormattedMessage()
-                                                                .contains(ALIAS)
-                                                        && event.getFormattedMessage()
-                                                                .contains("유휴"));
-                assertThat(hasExpectedWarnLog).isTrue();
-            } finally {
-                sessionLogger.detachAppender(listAppender);
-                listAppender.stop();
-            }
+            // Assert
+            boolean hasExpectedWarnLog =
+                    listAppender.list.stream()
+                            .anyMatch(
+                                    event ->
+                                            event.getLevel() == Level.WARN
+                                                    && event.getFormattedMessage().contains(ALIAS)
+                                                    && event.getFormattedMessage().contains("유휴"));
+            assertThat(hasExpectedWarnLog).isTrue();
         }
 
         @Test
@@ -561,14 +568,13 @@ class KisWebSocketSessionTest {
                     .thenReturn(handshakeFuture);
             when(handshakeFuture.get()).thenReturn(rawSession);
             // sleep() 도중 재진입 트리거를 1회만 시뮬레이션 — 첫 재연결이 아직 진행 중인 상태에서 두 번째 트리거가 도착하는 경합
-            AtomicBoolean reentered = new AtomicBoolean(false);
+            // (첫 sleep 호출에서만 재진입, 이후 호출은 아무것도 하지 않음)
             doAnswer(
                             invocation -> {
-                                if (reentered.compareAndSet(false, true)) {
-                                    session.handleDisconnect(marketOpen);
-                                }
+                                session.handleDisconnect(marketOpen);
                                 return null;
                             })
+                    .doNothing()
                     .when(sleeper)
                     .sleep(any(Long.class));
 
@@ -780,36 +786,27 @@ class KisWebSocketSessionTest {
         @Test
         @DisplayName("AC-4: 재구독 완료 시 건수 포함 + \"데이터 갭 발생 가능\" WARN 로그")
         void reconnectSuccess_logsResubscribeCountWithDataGapWarning() throws Exception {
-            // Arrange — 로그 캡처
-            Logger sessionLogger = (Logger) LoggerFactory.getLogger(KisWebSocketSession.class);
-            ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
-            listAppender.start();
-            sessionLogger.addAppender(listAppender);
-            try {
-                session.subscribe("H0STCNT0", "005930");
-                session.subscribe("H0STASP0", "005930");
-                arrangeReconnectSuccess();
-                ZonedDateTime marketOpen =
-                        ZonedDateTime.of(2025, 1, 6, 10, 0, 0, 0, ZoneId.of("Asia/Seoul"));
+            // Arrange
+            session.subscribe("H0STCNT0", "005930");
+            session.subscribe("H0STASP0", "005930");
+            arrangeReconnectSuccess();
+            ZonedDateTime marketOpen =
+                    ZonedDateTime.of(2025, 1, 6, 10, 0, 0, 0, ZoneId.of("Asia/Seoul"));
 
-                // Act
-                session.handleDisconnect(marketOpen);
+            // Act — 재연결 경로의 로그 캡처
+            ListAppender<ILoggingEvent> listAppender =
+                    captureSessionLogs(() -> session.handleDisconnect(marketOpen));
 
-                // Assert — 건수(2건) + "데이터 갭 발생 가능" 문구를 포함한 WARN 로그
-                boolean hasExpectedLog =
-                        listAppender.list.stream()
-                                .anyMatch(
-                                        event ->
-                                                event.getLevel() == Level.WARN
-                                                        && event.getFormattedMessage()
-                                                                .contains("데이터 갭 발생 가능")
-                                                        && event.getFormattedMessage()
-                                                                .contains("2건"));
-                assertThat(hasExpectedLog).isTrue();
-            } finally {
-                sessionLogger.detachAppender(listAppender);
-                listAppender.stop();
-            }
+            // Assert — 건수(2건) + "데이터 갭 발생 가능" 문구를 포함한 WARN 로그
+            boolean hasExpectedLog =
+                    listAppender.list.stream()
+                            .anyMatch(
+                                    event ->
+                                            event.getLevel() == Level.WARN
+                                                    && event.getFormattedMessage()
+                                                            .contains("데이터 갭 발생 가능")
+                                                    && event.getFormattedMessage().contains("2건"));
+            assertThat(hasExpectedLog).isTrue();
         }
 
         @Test

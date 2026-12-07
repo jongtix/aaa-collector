@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -116,11 +118,7 @@ class KisWebSocketSessionManagerTest {
 
         @Test
         @DisplayName("100 심볼 × 2 trId = 200 구독 → 세션당 40개 균등 분배 (REQ-WS-004)")
-        @SuppressWarnings({
-            "PMD.AvoidCatchingGenericException",
-            "PMD.AvoidThrowingRawExceptionTypes"
-        })
-        void shouldDistribute200SubscriptionsEvenly() {
+        void shouldDistribute200SubscriptionsEvenly() throws Exception {
             // Arrange — 각 세션이 실제 카운터처럼 동작하도록 설정
             int[] counts = new int[SESSION_COUNT];
             for (int i = 0; i < SESSION_COUNT; i++) {
@@ -130,17 +128,13 @@ class KisWebSocketSessionManagerTest {
                 when(s.getSubscriptionCount()).thenAnswer(inv -> counts[idx]);
                 when(s.isInSafeMode()).thenReturn(false);
                 // subscribe 호출 시 counts 증가
-                try {
-                    doAnswer(
-                                    inv -> {
-                                        counts[idx]++;
-                                        return true;
-                                    })
-                            .when(s)
-                            .subscribe(anyString(), anyString());
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
+                doAnswer(
+                                inv -> {
+                                    counts[idx]++;
+                                    return true;
+                                })
+                        .when(s)
+                        .subscribe(anyString(), anyString());
             }
 
             // Act — 100 심볼 × 2 trId
@@ -262,12 +256,14 @@ class KisWebSocketSessionManagerTest {
             when(mockSessions.get(SAFE_MODE_SESSION_INDEX).isInSafeMode()).thenReturn(true);
 
             // 나머지 세션 사용 가능
-            for (int i = 0; i < SESSION_COUNT; i++) {
-                if (i != SAFE_MODE_SESSION_INDEX) {
-                    when(mockSessions.get(i).isInSafeMode()).thenReturn(false);
-                    when(mockSessions.get(i).getSubscriptionCount()).thenReturn(0);
-                }
-            }
+            IntStream.range(0, SESSION_COUNT)
+                    .filter(i -> i != SAFE_MODE_SESSION_INDEX)
+                    .mapToObj(mockSessions::get)
+                    .forEach(
+                            session -> {
+                                when(session.isInSafeMode()).thenReturn(false);
+                                when(session.getSubscriptionCount()).thenReturn(0);
+                            });
 
             // Act — 여러 번 할당
             for (int i = 0; i < 10; i++) {
@@ -314,29 +310,23 @@ class KisWebSocketSessionManagerTest {
                 when(mockSessions.get(i).getSubscriptionCount())
                         .thenReturn(MAX_SUBSCRIPTIONS_PER_SESSION);
             }
-            Logger managerLogger =
-                    (Logger) LoggerFactory.getLogger(KisWebSocketSessionManager.class);
             ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
-            listAppender.start();
-            managerLogger.addAppender(listAppender);
-            try {
-                // Act
-                boolean result = manager.assignSubscription("H0STCNT0", "005930");
 
-                // Assert
-                assertThat(result).isFalse();
-                boolean hasBreakdownLog =
-                        listAppender.list.stream()
-                                .anyMatch(
-                                        event ->
-                                                event.getLevel() == Level.ERROR
-                                                        && event.getFormattedMessage()
-                                                                .contains("(총 5, 세이프모드 3, 포화 2)"));
-                assertThat(hasBreakdownLog).isTrue();
-            } finally {
-                managerLogger.detachAppender(listAppender);
-                listAppender.stop();
-            }
+            // Act
+            boolean result =
+                    withManagerLogAppender(
+                            listAppender, () -> manager.assignSubscription("H0STCNT0", "005930"));
+
+            // Assert
+            assertThat(result).isFalse();
+            boolean hasBreakdownLog =
+                    listAppender.list.stream()
+                            .anyMatch(
+                                    event ->
+                                            event.getLevel() == Level.ERROR
+                                                    && event.getFormattedMessage()
+                                                            .contains("(총 5, 세이프모드 3, 포화 2)"));
+            assertThat(hasBreakdownLog).isTrue();
         }
     }
 
@@ -736,5 +726,23 @@ class KisWebSocketSessionManagerTest {
                                     + "ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890"));
         }
         return accounts;
+    }
+
+    /**
+     * {@link KisWebSocketSessionManager} 로거에 {@code appender}를 붙인 채 {@code action}을 실행하고 결과를 반환한다.
+     * 실행 결과와 무관하게 appender는 반드시 분리·정지해 다른 테스트로 로그 캡처가 새지 않게 한다(수집된 이벤트는 {@code appender.list}에
+     * 남는다).
+     */
+    private static <T> T withManagerLogAppender(
+            ListAppender<ILoggingEvent> appender, Supplier<T> action) {
+        Logger managerLogger = (Logger) LoggerFactory.getLogger(KisWebSocketSessionManager.class);
+        appender.start();
+        managerLogger.addAppender(appender);
+        try {
+            return action.get();
+        } finally {
+            managerLogger.detachAppender(appender);
+            appender.stop();
+        }
     }
 }

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
@@ -36,6 +37,16 @@ class KoreaeximExchangeRateClientTest {
 
     private MockRestServiceServer mockServer;
     private KoreaeximExchangeRateClient client;
+
+    /**
+     * KOREAEXIM의 TCP RST(#105)를 재현하는 응답 생성기 — {@link IOException}을 던져 RestClient가 {@link
+     * ResourceAccessException}으로 감싸게 한다.
+     */
+    private static ResponseCreator connectionReset() {
+        return request -> {
+            throw new IOException("Connection reset");
+        };
+    }
 
     @BeforeEach
     void setUp() {
@@ -219,12 +230,7 @@ class KoreaeximExchangeRateClientTest {
         @DisplayName("ResourceAccessException — #105 I/O 재시도 보존, 재시도 후 정상 행 반환 (AC-09)")
         void resourceAccessException_ioRetryPreserved() {
             // Arrange
-            mockServer
-                    .expect(method(HttpMethod.GET))
-                    .andRespond(
-                            request -> {
-                                throw new IOException("Connection reset");
-                            });
+            mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             mockServer
                     .expect(method(HttpMethod.GET))
                     .andRespond(withSuccess(SAMPLE_RESPONSE, MediaType.APPLICATION_JSON));
@@ -267,18 +273,8 @@ class KoreaeximExchangeRateClientTest {
         @DisplayName("ResourceAccessException 2회 후 성공 — 재시도로 복구, 정상 행 반환")
         void resourceAccessException_retriesAndRecovers() {
             // Arrange: 첫 2회는 Connection reset(IOException→ResourceAccessException), 3번째 성공
-            mockServer
-                    .expect(method(HttpMethod.GET))
-                    .andRespond(
-                            request -> {
-                                throw new IOException("Connection reset");
-                            });
-            mockServer
-                    .expect(method(HttpMethod.GET))
-                    .andRespond(
-                            request -> {
-                                throw new IOException("Connection reset");
-                            });
+            mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
+            mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             mockServer
                     .expect(method(HttpMethod.GET))
                     .andRespond(withSuccess(SAMPLE_RESPONSE, MediaType.APPLICATION_JSON));
@@ -298,12 +294,7 @@ class KoreaeximExchangeRateClientTest {
             // Arrange: 즉시 재시도(IO_RETRY_MAX=3, 초기 1 + 재시도 3 = 4회)
             // + 장주기 재시도(IO_RETRY_LONG_MAX=2회) 모두 실패
             for (int i = 0; i <= IO_RETRY_MAX + IO_RETRY_LONG_MAX; i++) {
-                mockServer
-                        .expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
 
             // Act & Assert
@@ -317,12 +308,7 @@ class KoreaeximExchangeRateClientTest {
         void resourceAccessException_recoversOnLongRetry() {
             // Arrange: 즉시 재시도(4회) 모두 실패, 장주기 1회차에서 성공
             for (int i = 0; i <= IO_RETRY_MAX; i++) {
-                mockServer
-                        .expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
             mockServer
                     .expect(method(HttpMethod.GET))
@@ -355,11 +341,7 @@ class KoreaeximExchangeRateClientTest {
                             IO_RETRY_LONG_MAX,
                             longDelayMs);
             for (int i = 0; i <= IO_RETRY_MAX; i++) {
-                server.expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                server.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
             server.expect(method(HttpMethod.GET))
                     .andRespond(withSuccess(SAMPLE_RESPONSE, MediaType.APPLICATION_JSON));
@@ -392,12 +374,7 @@ class KoreaeximExchangeRateClientTest {
             // Arrange: (IO_RETRY_MAX+1, 초기 1회 포함) + IO_RETRY_LONG_MAX 회 실패만 등록
             // — 초과 호출 시 mockServer.verify() 실패
             for (int i = 0; i <= IO_RETRY_MAX + IO_RETRY_LONG_MAX; i++) {
-                mockServer
-                        .expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
 
             assertThatThrownBy(() -> client.fetchDaily(LocalDate.of(2026, 6, 20)))
@@ -423,11 +400,7 @@ class KoreaeximExchangeRateClientTest {
                             0,
                             IO_RETRY_LONG_DELAY_MS);
             for (int i = 0; i <= IO_RETRY_MAX; i++) {
-                server.expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                server.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
 
             // Act & Assert
@@ -452,11 +425,7 @@ class KoreaeximExchangeRateClientTest {
                             IO_RETRY_LONG_MAX,
                             0);
             for (int i = 0; i <= IO_RETRY_MAX; i++) {
-                server.expect(method(HttpMethod.GET))
-                        .andRespond(
-                                request -> {
-                                    throw new IOException("Connection reset");
-                                });
+                server.expect(method(HttpMethod.GET)).andRespond(connectionReset());
             }
             server.expect(method(HttpMethod.GET))
                     .andRespond(withSuccess(SAMPLE_RESPONSE, MediaType.APPLICATION_JSON));

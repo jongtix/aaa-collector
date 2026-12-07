@@ -74,6 +74,30 @@ class KisWebSocketMessageHandlerTest {
                 .encodeToString(cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8)));
     }
 
+    /**
+     * {@link KisWebSocketMessageHandler} 로거에 {@code appender}를 붙인 채 {@code action}을 실행한다. 실행 결과와
+     * 무관하게 appender는 반드시 분리·정지한다(수집된 이벤트는 {@code appender.list}에 남는다).
+     */
+    private static void withHandlerLogAppender(
+            ListAppender<ILoggingEvent> appender, Runnable action) {
+        Logger handlerLogger = (Logger) LoggerFactory.getLogger(KisWebSocketMessageHandler.class);
+        appender.start();
+        handlerLogger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            handlerLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    /** 호출 즉시 {@link IllegalStateException}을 던지는 인증 실패 콜백. */
+    private static Runnable throwingCallback() {
+        return () -> {
+            throw new IllegalStateException("콜백 오류");
+        };
+    }
+
     // ──────────────────────────────────────────────────────────────────
     // Type A — 암호화 메시지
     // ──────────────────────────────────────────────────────────────────
@@ -295,11 +319,7 @@ class KisWebSocketMessageHandlerTest {
         @DisplayName("구독 성공 응답에 output(AES 키) 누락 시 WARN 로그 기록")
         void subscriptionSuccess_missingOutput_logsWarn() {
             // Arrange — 비표준 KIS 응답: rt_cd=0이나 output 필드 자체가 없음
-            Logger handlerLogger =
-                    (Logger) LoggerFactory.getLogger(KisWebSocketMessageHandler.class);
             ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
-            listAppender.start();
-            handlerLogger.addAppender(listAppender);
 
             String json =
                     """
@@ -312,24 +332,20 @@ class KisWebSocketMessageHandlerTest {
                     }
                     """;
 
-            try {
-                // Act
-                handler.handleTextMessage(session, new TextMessage(json));
+            // Act
+            withHandlerLogAppender(
+                    listAppender, () -> handler.handleTextMessage(session, new TextMessage(json)));
 
-                // Assert — output 누락 WARN 로그에 trId 포함
-                boolean hasMissingOutputWarnLog =
-                        listAppender.list.stream()
-                                .anyMatch(
-                                        event ->
-                                                event.getLevel() == Level.WARN
-                                                        && event.getFormattedMessage()
-                                                                .contains("H0STCNT0"));
-                assertThat(hasMissingOutputWarnLog).isTrue();
-                assertThat(handler.getAesKey("H0STCNT0")).isNull();
-            } finally {
-                handlerLogger.detachAppender(listAppender);
-                listAppender.stop();
-            }
+            // Assert — output 누락 WARN 로그에 trId 포함
+            boolean hasMissingOutputWarnLog =
+                    listAppender.list.stream()
+                            .anyMatch(
+                                    event ->
+                                            event.getLevel() == Level.WARN
+                                                    && event.getFormattedMessage()
+                                                            .contains("H0STCNT0"));
+            assertThat(hasMissingOutputWarnLog).isTrue();
+            assertThat(handler.getAesKey("H0STCNT0")).isNull();
         }
     }
 
@@ -1004,10 +1020,7 @@ class KisWebSocketMessageHandlerTest {
         @DisplayName("F2: 인증 실패 처리 중 콜백이 예외를 던져 파싱 오류 로그가 남아도 원문 승인키가 없다")
         void authFailure_whenCallbackThrows_parseErrorLogOmitsApprovalKey() {
             // Arrange
-            handler.setAuthFailureCallback(
-                    () -> {
-                        throw new IllegalStateException("콜백 오류");
-                    });
+            handler.setAuthFailureCallback(throwingCallback());
 
             // Act
             handler.handleTextMessage(session, new TextMessage(AUTH_FAILURE_JSON));
