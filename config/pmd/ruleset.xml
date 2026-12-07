@@ -14,6 +14,9 @@
         <exclude name="UnitTestContainsTooManyAsserts"/>
         <!-- info/warn은 프로덕션에서 항상 활성화 — guard 실익 없으므로 trace,debug만 검사 -->
         <exclude name="GuardLogStatement"/>
+        <!-- PMD 7.30.0 신규 룰. 테스트 내 분기·throw·try 107건(파일 37개)이 있어 Dependabot PMD 범프와
+             분리하기 위해 임시 제외 — 테스트 정리(assertThrows·@AfterEach·스트림 필터) 후 재활성화 예정 -->
+        <exclude name="ControlFlowInTest"/>
     </rule>
     <rule ref="category/java/bestpractices.xml/UnitTestContainsTooManyAsserts">
         <properties>
@@ -68,6 +71,9 @@
         <exclude name="LinguisticNaming"/>
         <!-- 테스트에서 Mockito/AssertJ/WireMock static import는 관례이므로 별도 설정 -->
         <exclude name="TooManyStaticImports"/>
+        <!-- PMD 7.29.0 신규 룰. 블록 시작부 무초기화 선언을 강제하는 비주류 스타일(PMD 문서도 논쟁적이라 명시)로,
+             활성 룰 VariableDeclarationUsageDistance(사용처 근처 선언)와 정면 충돌 -->
+        <exclude name="LocalVariableDeclarationShouldBeAtStartOfBlock"/>
     </rule>
     <rule ref="category/java/codestyle.xml/TooManyStaticImports">
         <properties>
