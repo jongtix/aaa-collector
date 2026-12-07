@@ -527,9 +527,11 @@ class StockTest {
 
             stock.reflectListingStatus(ListingStatus.DELISTED, LocalDate.of(2025, 12, 15));
 
-            if (stock.getDelistedAt() != null) {
-                assertThat(stock.isActive()).isFalse();
-            }
+            // 함의(delisted_at != null → active == false) = delisted_at == null 이거나 active == false
+            assertThat(stock)
+                    .satisfiesAnyOf(
+                            s -> assertThat(s.getDelistedAt()).isNull(),
+                            s -> assertThat(s.isActive()).isFalse());
         }
 
         @Test

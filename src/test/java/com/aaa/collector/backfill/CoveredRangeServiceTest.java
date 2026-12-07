@@ -602,6 +602,22 @@ class CoveredRangeServiceTest {
     @DisplayName("executeStep 원자성 — 데이터 저장과 전진이 같은 트랜잭션에서 커밋/롤백된다 (결정 1)")
     class AtomicRollback {
 
+        /**
+         * 같은 트랜잭션 안에서 관리 엔티티에 마커(lastRowCount=999)를 쓴 뒤 {@link IllegalStateException}을 던지는 필러 — 마커는
+         * "데이터 저장"을 대표하는 관측 가능한 부수효과다.
+         */
+        private CoveredGapFiller markerThenFailFiller(Long statusId) {
+            return step -> {
+                BackfillStatus managed = backfillStatusRepository.findById(statusId).orElseThrow();
+                managed.advance(
+                        managed.getStatus(),
+                        managed.getLastCollectedDate(),
+                        managed.getStaleCount(),
+                        999);
+                throw new IllegalStateException("stub persistStep 실패");
+            };
+        }
+
         @Test
         @DisplayName("persistStep 내부 예외 발생 시 covered_until_date·필러가 쓴 마커 데이터 모두 롤백된다")
         void exceptionInPersistStep_rollsBackBothDataAndAdvance() {
@@ -611,17 +627,7 @@ class CoveredRangeServiceTest {
             LocalDate initialCoveredUntil = LocalDate.of(2026, 7, 1);
             BackfillStatus status = seed("ROLLBACK1", initialCoveredUntil);
             LocalDate cursor = LocalDate.of(2026, 7, 2);
-            CoveredGapFiller throwingFiller =
-                    step -> {
-                        BackfillStatus managed =
-                                backfillStatusRepository.findById(status.getId()).orElseThrow();
-                        managed.advance(
-                                managed.getStatus(),
-                                managed.getLastCollectedDate(),
-                                managed.getStaleCount(),
-                                999);
-                        throw new IllegalStateException("stub persistStep 실패");
-                    };
+            CoveredGapFiller throwingFiller = markerThenFailFiller(status.getId());
 
             // Act & Assert — 예외가 executeStep 밖으로 전파된다
             assertThatThrownBy(

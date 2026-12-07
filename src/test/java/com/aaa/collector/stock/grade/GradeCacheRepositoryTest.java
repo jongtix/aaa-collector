@@ -116,12 +116,8 @@ class GradeCacheRepositoryTest {
         void save_serializationFails_noExceptionPropagated() {
             // Arrange — 직렬화 실패를 유도하는 잘못된 ObjectMapper로 테스트
             ObjectMapper failingMapper = mock(ObjectMapper.class);
-            try {
-                when(failingMapper.writeValueAsString(org.mockito.ArgumentMatchers.any()))
-                        .thenThrow(new JacksonException("직렬화 실패") {});
-            } catch (JacksonException e) {
-                throw new AssertionError("Test setup failed: could not configure mock mapper", e);
-            }
+            when(failingMapper.writeValueAsString(org.mockito.ArgumentMatchers.any()))
+                    .thenThrow(new JacksonException("직렬화 실패") {});
             GradeCacheRepository failingRepo =
                     new GradeCacheRepository(redisTemplate, failingMapper);
 

@@ -77,14 +77,9 @@ class WatchlistSyncSchedulerTest {
         @DisplayName("syncAfternoon 메서드 없음 (REQ-WLSYNC-112 supersede)")
         void syncAfternoon_methodDoesNotExist() {
             final String afternoonMethodName = "syncAfternoon";
-            boolean hasSyncAfternoon = false;
-            for (Method method : WatchlistSyncScheduler.class.getMethods()) {
-                if (afternoonMethodName.equals(method.getName())) {
-                    hasSyncAfternoon = true;
-                    break;
-                }
-            }
-            assertThat(hasSyncAfternoon).isFalse();
+            assertThat(WatchlistSyncScheduler.class.getMethods())
+                    .extracting(Method::getName)
+                    .doesNotContain(afternoonMethodName);
         }
     }
 

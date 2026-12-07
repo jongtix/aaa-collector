@@ -30,6 +30,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -140,6 +141,24 @@ class ShortSaleVolRateCorrectionServiceTest {
                 List.of(
                         new KisShortSaleResponse.ShortSaleRow(
                                 date, sstsCntgQty, "0", "0", "0", "0", "0", "0", "0", acmlVol)));
+    }
+
+    /**
+     * {@link ShortSaleVolRateCorrectionService} 로거에 {@code appender}를 붙인 채 {@code action}을 실행하고 결과를
+     * 반환한다. 실행 결과와 무관하게 appender는 반드시 분리·정지한다(수집된 이벤트는 {@code appender.list}에 남는다).
+     */
+    private static <T> T withServiceLogAppender(
+            ListAppender<ILoggingEvent> appender, Supplier<T> action) {
+        Logger serviceLogger =
+                (Logger) LoggerFactory.getLogger(ShortSaleVolRateCorrectionService.class);
+        appender.start();
+        serviceLogger.addAppender(appender);
+        try {
+            return action.get();
+        } finally {
+            serviceLogger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Nested
@@ -258,46 +277,37 @@ class ShortSaleVolRateCorrectionServiceTest {
         @Test
         @DisplayName("배율 [0.67,1.5] 밖(REQ-SSVC-041) — WARN 로그 발생, 정정은 그대로 진행")
         void outOfBandRatio_emitsWarnButStillCorrects() throws Exception {
-            Logger serviceLogger =
-                    (Logger) LoggerFactory.getLogger(ShortSaleVolRateCorrectionService.class);
+            // Arrange — storedRate=5.00, recomputedRate=1.00 → ratio=5.0 (> 1.5, WARN 대상)
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            Stock stock = stockOf("005930", 4L);
+            LocalDate date = LocalDate.of(2026, 6, 5);
+            ShortSaleDomestic row =
+                    shortSaleRow(stock, date, 10_000L, new BigDecimal("5.00"), null, null, 400L);
+            when(shortSaleDomesticRepository.findTrack1LegacyBacklogBatch(
+                            anyLong(), any(Pageable.class)))
+                    .thenReturn(List.of(row))
+                    .thenReturn(List.of());
+            when(shortSaleCollectionService.fetchSingleDate(
+                            any(LeaseSession.class), eq("005930"), eq(date)))
+                    .thenReturn(tr04Response("20260605", "10000", "200000"));
+            when(guard.reconcile(new BigDecimal("5.00"), 10_000L, 200_000L, 10_000L))
+                    .thenReturn(AcmlVolReconciliationResult.matched(200_000L));
+            when(dailyOhlcvRepository.findByStockIdAndTradeDateIn(4L, List.of(date)))
+                    .thenReturn(List.of(dailyOhlcvOf(stock, date, 1_000_000L)));
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
-            appender.start();
-            serviceLogger.addAppender(appender);
-            try {
-                // Arrange — storedRate=5.00, recomputedRate=1.00 → ratio=5.0 (> 1.5, WARN 대상)
-                when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
-                Stock stock = stockOf("005930", 4L);
-                LocalDate date = LocalDate.of(2026, 6, 5);
-                ShortSaleDomestic row =
-                        shortSaleRow(
-                                stock, date, 10_000L, new BigDecimal("5.00"), null, null, 400L);
-                when(shortSaleDomesticRepository.findTrack1LegacyBacklogBatch(
-                                anyLong(), any(Pageable.class)))
-                        .thenReturn(List.of(row))
-                        .thenReturn(List.of());
-                when(shortSaleCollectionService.fetchSingleDate(
-                                any(LeaseSession.class), eq("005930"), eq(date)))
-                        .thenReturn(tr04Response("20260605", "10000", "200000"));
-                when(guard.reconcile(new BigDecimal("5.00"), 10_000L, 200_000L, 10_000L))
-                        .thenReturn(AcmlVolReconciliationResult.matched(200_000L));
-                when(dailyOhlcvRepository.findByStockIdAndTradeDateIn(4L, List.of(date)))
-                        .thenReturn(List.of(dailyOhlcvOf(stock, date, 1_000_000L)));
 
-                // Act
-                ShortSaleVolRateCorrectionResult result = service.correctLegacyBacklog();
+            // Act
+            ShortSaleVolRateCorrectionResult result =
+                    withServiceLogAppender(appender, service::correctLegacyBacklog);
 
-                // Assert
-                assertThat(result.corrected()).isEqualTo(1);
-                List<ILoggingEvent> warnLogs =
-                        appender.list.stream()
-                                .filter(e -> e.getLevel() == Level.WARN)
-                                .filter(e -> e.getFormattedMessage().contains("배율 이상 관측"))
-                                .toList();
-                assertThat(warnLogs).hasSize(1);
-            } finally {
-                serviceLogger.detachAppender(appender);
-                appender.stop();
-            }
+            // Assert
+            assertThat(result.corrected()).isEqualTo(1);
+            List<ILoggingEvent> warnLogs =
+                    appender.list.stream()
+                            .filter(e -> e.getLevel() == Level.WARN)
+                            .filter(e -> e.getFormattedMessage().contains("배율 이상 관측"))
+                            .toList();
+            assertThat(warnLogs).hasSize(1);
         }
 
         @Test
