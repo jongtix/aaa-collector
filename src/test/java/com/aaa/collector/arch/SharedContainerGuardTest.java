@@ -1,7 +1,6 @@
 package com.aaa.collector.arch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 import com.aaa.collector.support.SharedMySqlContainer;
 import com.tngtech.archunit.core.domain.AccessTarget.FieldAccessTarget;
@@ -10,7 +9,6 @@ import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaStaticInitializer;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -101,89 +99,85 @@ class SharedContainerGuardTest {
     @DisplayName("규칙 A — 공유 컨테이너 참조 필드에 @Container를 붙이면 안 된다")
     void sharedContainerReferences_neverHaveContainerAnnotation() {
         // Arrange
-        Iterable<JavaClass> scannedClasses =
-                new ClassFileImporter().importPackages("com.aaa.collector");
-
-        List<String> violations = new ArrayList<>();
-        int scannedCount = 0;
+        List<JavaClass> sharedReferences = scanSharedContainerReferences();
 
         // Act
-        for (JavaClass javaClass : scannedClasses) {
-            if (javaClass.getName().startsWith(SharedContainerGuardTest.class.getName())) {
-                continue;
-            }
-            if (!referencesSharedContainer(javaClass)) {
-                continue;
-            }
-            scannedCount++;
-            if (hasContainerAnnotatedField(javaClass)) {
-                violations.add(javaClass.getFullName());
-            }
-        }
+        List<String> violations =
+                sharedReferences.stream()
+                        .filter(this::hasContainerAnnotatedField)
+                        .map(JavaClass::getFullName)
+                        .toList();
 
         // Assert
-        assertThat(scannedCount)
+        assertThat(sharedReferences)
                 .as("SharedMySqlContainer.MYSQL을 참조하는 클래스가 하나도 스캔되지 않으면 가드가 동작하지 않는다")
-                .isGreaterThan(0);
+                .isNotEmpty();
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "공유 컨테이너(SharedMySqlContainer.MYSQL) 참조 필드에 @Container가 붙은 클래스 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] @Container를 제거하고 @ServiceConnection만 유지할 것"
-                            + " (SharedMySqlContainer의 static { MYSQL.start(); }가 생명주기를 단독 소유)."
-                            + "\n[근거] SPEC-COLLECTOR-DBGRANT-003 M2-T1,"
-                            + " https://testcontainers.com/guides/testcontainers-container-lifecycle/");
-        }
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "공유 컨테이너(SharedMySqlContainer.MYSQL) 참조 필드에 @Container가 붙은 클래스 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] @Container를 제거하고 @ServiceConnection만 유지할 것"
+                                        + " (SharedMySqlContainer의 static { MYSQL.start(); }가 생명주기를 단독 소유)."
+                                        + "\n[근거] SPEC-COLLECTOR-DBGRANT-003 M2-T1,"
+                                        + " https://testcontainers.com/guides/testcontainers-container-lifecycle/")
+                .isEmpty();
     }
 
     @Test
     @DisplayName("규칙 B — 공유 컨테이너 참조 클래스는 @Transactional을 갖거나 허용목록에 등재되어야 한다")
     void sharedContainerReferences_haveTransactionalOrAreAllowlisted() {
         // Arrange
-        Iterable<JavaClass> scannedClasses =
-                new ClassFileImporter().importPackages("com.aaa.collector");
-
-        List<String> violations = new ArrayList<>();
-        int scannedCount = 0;
+        List<JavaClass> sharedReferences = scanSharedContainerReferences();
 
         // Act
-        for (JavaClass javaClass : scannedClasses) {
-            if (javaClass.getName().startsWith(SharedContainerGuardTest.class.getName())) {
-                continue;
-            }
-            if (!referencesSharedContainer(javaClass)) {
-                continue;
-            }
-            scannedCount++;
-            boolean hasTransactional = javaClass.isAnnotatedWith(TRANSACTIONAL_ANNOTATION);
-            boolean isAllowlisted =
-                    TRANSACTIONAL_EXEMPT_ALLOWLIST.contains(javaClass.getFullName());
-            if (!hasTransactional && !isAllowlisted) {
-                violations.add(javaClass.getFullName());
-            }
-        }
+        List<String> violations =
+                sharedReferences.stream()
+                        .filter(javaClass -> !javaClass.isAnnotatedWith(TRANSACTIONAL_ANNOTATION))
+                        .map(JavaClass::getFullName)
+                        .filter(name -> !TRANSACTIONAL_EXEMPT_ALLOWLIST.contains(name))
+                        .toList();
 
         // Assert
-        assertThat(scannedCount)
+        assertThat(sharedReferences)
                 .as("SharedMySqlContainer.MYSQL을 참조하는 클래스가 하나도 스캔되지 않으면 가드가 동작하지 않는다")
-                .isGreaterThan(0);
+                .isNotEmpty();
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "공유 컨테이너(SharedMySqlContainer.MYSQL) 참조 클래스인데 격리 전략(@Transactional 또는 허용목록)이 없는 클래스"
-                            + " 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] 클래스 레벨 @Transactional을 추가하거나, 자체 정리 로직(@AfterEach/@BeforeEach"
-                            + " DELETE 등)이 있다면 SharedContainerGuardTest.TRANSACTIONAL_EXEMPT_ALLOWLIST에 사유"
-                            + " 주석과 함께 등재할 것."
-                            + "\n[근거] SPEC-COLLECTOR-DBGRANT-003 M2-T1 — 공유 컨테이너는 격리 전략 없이 쓰기를 남기면"
-                            + " 고정 심볼 등 다른 테스트 클래스와 충돌한다(실측 사례: AAPL/NASDAQ UNIQUE 제약 위반).");
-        }
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "공유 컨테이너(SharedMySqlContainer.MYSQL) 참조 클래스인데 격리 전략(@Transactional 또는 허용목록)이 없는 클래스"
+                                        + " 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] 클래스 레벨 @Transactional을 추가하거나, 자체 정리 로직(@AfterEach/@BeforeEach"
+                                        + " DELETE 등)이 있다면 SharedContainerGuardTest.TRANSACTIONAL_EXEMPT_ALLOWLIST에 사유"
+                                        + " 주석과 함께 등재할 것."
+                                        + "\n[근거] SPEC-COLLECTOR-DBGRANT-003 M2-T1 — 공유 컨테이너는 격리 전략 없이 쓰기를 남기면"
+                                        + " 고정 심볼 등 다른 테스트 클래스와 충돌한다(실측 사례: AAPL/NASDAQ UNIQUE 제약 위반).")
+                .isEmpty();
+    }
+
+    /**
+     * {@code com.aaa.collector} 전체를 스캔해 {@link
+     * com.aaa.collector.support.SharedMySqlContainer#MYSQL}을 참조하는 클래스만 반환한다. RED/GREEN 입증용
+     * fixture(이 가드 자신과 중첩 클래스)는 제외한다.
+     */
+    private List<JavaClass> scanSharedContainerReferences() {
+        return new ClassFileImporter()
+                .importPackages("com.aaa.collector").stream()
+                        .filter(
+                                javaClass ->
+                                        !javaClass
+                                                .getName()
+                                                .startsWith(
+                                                        SharedContainerGuardTest.class.getName()))
+                        .filter(this::referencesSharedContainer)
+                        .toList();
     }
 
     @Test

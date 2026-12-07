@@ -1,13 +1,11 @@
 package com.aaa.collector.arch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
@@ -39,38 +37,42 @@ class IntegrationTagGuardTest {
     @Test
     @DisplayName("GREEN — 프로덕션/테스트 코드: @Container 필드 보유 클래스는 전부 @Tag(\"integration\")를 갖는다")
     void containerFieldClasses_allHaveIntegrationTag_passes() {
-        // Arrange
-        Iterable<JavaClass> scannedClasses =
-                new ClassFileImporter().importPackages("com.aaa.collector");
+        // Arrange — fixture 패키지(arch.IntegrationTagGuardTest 자기 자신)는 RED 재현용이므로 GREEN 스캔에서 제외한다.
+        List<JavaClass> scannedClasses =
+                new ClassFileImporter()
+                        .importPackages("com.aaa.collector").stream()
+                                .filter(
+                                        javaClass ->
+                                                !javaClass
+                                                        .getName()
+                                                        .startsWith(
+                                                                IntegrationTagGuardTest.class
+                                                                        .getName()))
+                                .toList();
 
-        List<String> violations = new ArrayList<>();
-        int classCount = 0;
-
-        // Act — fixture 패키지(arch.IntegrationTagGuardTest 자기 자신)는 RED 재현용이므로 GREEN 스캔에서 제외한다.
-        for (JavaClass javaClass : scannedClasses) {
-            if (javaClass.getName().startsWith(IntegrationTagGuardTest.class.getName())) {
-                continue;
-            }
-            classCount++;
-            if (hasContainerField(javaClass) && !hasIntegrationTag(javaClass)) {
-                violations.add(javaClass.getFullName());
-            }
-        }
+        // Act
+        List<String> violations =
+                scannedClasses.stream()
+                        .filter(this::hasContainerField)
+                        .filter(javaClass -> !hasIntegrationTag(javaClass))
+                        .map(JavaClass::getFullName)
+                        .toList();
 
         // Assert
-        assertThat(classCount)
+        assertThat(scannedClasses)
                 .as("com.aaa.collector 클래스 스캔 결과가 비어 있으면 가드가 동작하지 않는다")
-                .isGreaterThan(0);
+                .isNotEmpty();
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "@Container 필드를 보유했지만 @Tag(\"integration\")가 없는 클래스 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] 클래스 레벨에 @Tag(\"integration\")를 추가할 것"
-                            + " (SPEC-COLLECTOR-TESTLAYER-001 REQ-TESTLAYER-001/015).");
-        }
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "@Container 필드를 보유했지만 @Tag(\"integration\")가 없는 클래스 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] 클래스 레벨에 @Tag(\"integration\")를 추가할 것"
+                                        + " (SPEC-COLLECTOR-TESTLAYER-001 REQ-TESTLAYER-001/015).")
+                .isEmpty();
     }
 
     @Test

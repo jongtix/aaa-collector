@@ -1,7 +1,6 @@
 package com.aaa.collector.arch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
@@ -94,20 +93,21 @@ class Tier1InsertIgnoreGuardTest {
                 .as("com.aaa.collector 클래스 스캔 결과가 비어 있으면 가드가 동작하지 않는다")
                 .isGreaterThan(0);
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "Tier-1 리포지토리 ON DUPLICATE KEY UPDATE 위반 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] INSERT IGNORE INTO ... VALUES (...) 로 교체하고"
-                            + " @MX:WARN/@MX:REASON 가드 주석 추가"
-                            + " (DailyOhlcvRepository 참조, ADR-025)."
-                            + "\n[근거] ADR-026 Tier-1 테이블은 UPDATE 권한 없음 →"
-                            + " ON DUPLICATE KEY UPDATE는 SQL 1142 유발."
-                            + "\n[참조] SPEC-COLLECTOR-DBGRANT-002,"
-                            + " .claude/rules/moai/development/collector-db-grant-tiers.md");
-        }
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "Tier-1 리포지토리 ON DUPLICATE KEY UPDATE 위반 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] INSERT IGNORE INTO ... VALUES (...) 로 교체하고"
+                                        + " @MX:WARN/@MX:REASON 가드 주석 추가"
+                                        + " (DailyOhlcvRepository 참조, ADR-025)."
+                                        + "\n[근거] ADR-026 Tier-1 테이블은 UPDATE 권한 없음 →"
+                                        + " ON DUPLICATE KEY UPDATE는 SQL 1142 유발."
+                                        + "\n[참조] SPEC-COLLECTOR-DBGRANT-002,"
+                                        + " .claude/rules/moai/development/collector-db-grant-tiers.md")
+                .isEmpty();
     }
 
     /**
