@@ -1,7 +1,6 @@
 package com.aaa.collector.arch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -78,30 +77,8 @@ class TableNameConsistencyTest {
 
         // Act
         for (String relativePath : INSERTER_PATHS) {
-            String content = readSource(relativePath);
             checkedFileCount++;
-
-            String sqlTable = extractSqlTableName(relativePath, content);
-            List<String> callTables = extractCallTableNames(content);
-
-            if (callTables.isEmpty()) {
-                violations.add(
-                        "[VIOLATION] "
-                                + relativePath
-                                + " — countDropsPerRow(Isolated) 호출부에서 tableName 리터럴을 추출하지 못함"
-                                + " (정규식 패턴이 실제 코드와 어긋났을 수 있음, 가드 점검 필요)");
-                continue;
-            }
-
-            checkedCallCount += callTables.size();
-            for (String callTable : callTables) {
-                if (!callTable.equals(sqlTable)) {
-                    violations.add(
-                            String.format(
-                                    "[VIOLATION] %s — SQL 테이블명=%s, countDropsPerRow(Isolated) 인자=%s (불일치)",
-                                    relativePath, sqlTable, callTable));
-                }
-            }
+            checkedCallCount += collectViolations(relativePath, violations);
         }
 
         // Assert
@@ -112,16 +89,46 @@ class TableNameConsistencyTest {
                 .as("countDropsPerRow(Isolated) 호출을 하나도 못 찾으면 가드가 동작하지 않는다")
                 .isGreaterThan(0);
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "Tier-1 인서터 테이블명 리터럴 불일치 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] countDropsPerRow(Isolated) 호출의 tableName 인자를 INSERT IGNORE SQL"
-                            + " 상수의 대상 테이블명과 동일하게 맞출 것 (REQ-OBSV-024)."
-                            + "\n[참조] SPEC-COLLECTOR-OBSV-002");
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "Tier-1 인서터 테이블명 리터럴 불일치 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] countDropsPerRow(Isolated) 호출의 tableName 인자를 INSERT IGNORE SQL"
+                                        + " 상수의 대상 테이블명과 동일하게 맞출 것 (REQ-OBSV-024)."
+                                        + "\n[참조] SPEC-COLLECTOR-OBSV-002")
+                .isEmpty();
+    }
+
+    /**
+     * 인서터 1개의 SQL 테이블명과 {@code countDropsPerRow(Isolated)} 호출 인자를 대조해 위반 항목을 {@code violations}에
+     * 추가하고, 검사한 호출 수를 반환한다(호출부를 찾지 못하면 그 자체를 위반으로 기록하고 0을 반환).
+     */
+    private int collectViolations(String relativePath, List<String> violations) {
+        String content = readSource(relativePath);
+        String sqlTable = extractSqlTableName(relativePath, content);
+        List<String> callTables = extractCallTableNames(content);
+
+        if (callTables.isEmpty()) {
+            violations.add(
+                    "[VIOLATION] "
+                            + relativePath
+                            + " — countDropsPerRow(Isolated) 호출부에서 tableName 리터럴을 추출하지 못함"
+                            + " (정규식 패턴이 실제 코드와 어긋났을 수 있음, 가드 점검 필요)");
+            return 0;
         }
+
+        for (String callTable : callTables) {
+            if (!callTable.equals(sqlTable)) {
+                violations.add(
+                        String.format(
+                                "[VIOLATION] %s — SQL 테이블명=%s, countDropsPerRow(Isolated) 인자=%s (불일치)",
+                                relativePath, sqlTable, callTable));
+            }
+        }
+        return callTables.size();
     }
 
     private String extractSqlTableName(String relativePath, String content) {

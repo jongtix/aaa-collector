@@ -1,7 +1,6 @@
 package com.aaa.collector.arch;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
 
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
@@ -55,42 +54,40 @@ class ConditionalOnBeanGuardTest {
     @DisplayName("일반 @Configuration 클래스는 @ConditionalOnBean/@ConditionalOnMissingBean을 쓰면 안 된다")
     void nonAutoConfigurationClasses_mustNotUseConditionalOnBean() {
         // Arrange
-        Iterable<JavaClass> scannedClasses =
+        List<JavaClass> scannedClasses =
                 new ClassFileImporter()
-                        .withImportOption(new ImportOption.DoNotIncludeTests())
-                        .importPackages("com.aaa.collector");
+                                .withImportOption(new ImportOption.DoNotIncludeTests())
+                                .importPackages("com.aaa.collector")
+                                .stream()
+                                .toList();
 
         List<String> violations = new ArrayList<>();
-        int classCount = 0;
 
-        // Act
-        for (JavaClass javaClass : scannedClasses) {
-            classCount++;
-            if (javaClass.isAnnotatedWith(AUTO_CONFIGURATION)) {
-                continue; // 진짜 auto-configuration — 평가 순서 보장, 안전(aaa-infra#89 RedisHealthConfig)
-            }
-            collectViolations(javaClass, violations);
-        }
+        // Act — 진짜 auto-configuration은 평가 순서가 보장되어 안전하므로 제외(aaa-infra#89 RedisHealthConfig)
+        scannedClasses.stream()
+                .filter(javaClass -> !javaClass.isAnnotatedWith(AUTO_CONFIGURATION))
+                .forEach(javaClass -> collectViolations(javaClass, violations));
 
         // Assert
-        assertThat(classCount)
+        assertThat(scannedClasses)
                 .as("com.aaa.collector 클래스 스캔 결과가 비어 있으면 가드가 동작하지 않는다")
-                .isGreaterThan(0);
+                .isNotEmpty();
 
-        if (!violations.isEmpty()) {
-            fail(
-                    "일반 @Configuration 클래스의 @ConditionalOnBean/@ConditionalOnMissingBean 오용 발견 ("
-                            + violations.size()
-                            + "건):\n"
-                            + String.join("\n", violations)
-                            + "\n\n[해결] 컨텍스트 초기화 순서와 무관하게 즉시 평가되는 @ConditionalOnProperty 또는"
-                            + " @Profile로 교체할 것(DbGrantCheckConfig 참고). 순서 보장이 꼭 필요하면"
-                            + " @AutoConfiguration(after = ...)으로 전환하고"
-                            + " AutoConfiguration.imports에 등록할 것(RedisHealthConfig 참고)."
-                            + "\n[근거] aaa-infra#120 — 일반 @Configuration의 @ConditionalOnBean은"
-                            + " 대상 auto-configuration보다 먼저 평가되어 실제 DataSource/빈이 있는 환경에서도"
-                            + " 항상 미충족으로 판정된다(DbGrantCheckConfig 90일 무출력 실측 사례).");
-        }
+        assertThat(violations)
+                .overridingErrorMessage(
+                        () ->
+                                "일반 @Configuration 클래스의 @ConditionalOnBean/@ConditionalOnMissingBean 오용 발견 ("
+                                        + violations.size()
+                                        + "건):\n"
+                                        + String.join("\n", violations)
+                                        + "\n\n[해결] 컨텍스트 초기화 순서와 무관하게 즉시 평가되는 @ConditionalOnProperty 또는"
+                                        + " @Profile로 교체할 것(DbGrantCheckConfig 참고). 순서 보장이 꼭 필요하면"
+                                        + " @AutoConfiguration(after = ...)으로 전환하고"
+                                        + " AutoConfiguration.imports에 등록할 것(RedisHealthConfig 참고)."
+                                        + "\n[근거] aaa-infra#120 — 일반 @Configuration의 @ConditionalOnBean은"
+                                        + " 대상 auto-configuration보다 먼저 평가되어 실제 DataSource/빈이 있는 환경에서도"
+                                        + " 항상 미충족으로 판정된다(DbGrantCheckConfig 90일 무출력 실측 사례).")
+                .isEmpty();
     }
 
     /** 클래스 자신과 모든 메서드에서 금지 애너테이션 사용을 검사하여 위반 항목을 {@code violations}에 추가한다. */
