@@ -32,6 +32,24 @@ class KisWebSocketSchedulerOverseasTest {
 
     @InjectMocks private KisWebSocketScheduler scheduler;
 
+    /**
+     * {@link KisWebSocketScheduler} 로거에 새 appender를 붙인 채 {@code action}을 실행하고, 수집된 로그를 담은 appender를
+     * 반환한다. 실행 결과와 무관하게 appender는 반드시 분리·정지한다.
+     */
+    private static ListAppender<ILoggingEvent> captureSchedulerLogs(Runnable action) {
+        Logger schedulerLogger = (Logger) LoggerFactory.getLogger(KisWebSocketScheduler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        schedulerLogger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            schedulerLogger.detachAppender(appender);
+            appender.stop();
+        }
+        return appender;
+    }
+
     // ──────────────────────────────────────────────────────────────────
     // openOverseasSession — 해외 장 개시 (REQ-WSOV-010)
     // ──────────────────────────────────────────────────────────────────
@@ -105,32 +123,24 @@ class KisWebSocketSchedulerOverseasTest {
         @DisplayName("AC-14: 전량 성공(N/N) → INFO 레벨로 \"구독 성공: N/N개\" 기록(해외)")
         void fullSuccess_logsInfoWithSucceededOverAttempted() {
             // Arrange
-            Logger schedulerLogger = (Logger) LoggerFactory.getLogger(KisWebSocketScheduler.class);
-            ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
-            listAppender.start();
-            schedulerLogger.addAppender(listAppender);
-            try {
-                List<String> trKeys = List.of("DNASAAPL", "DNYSSPY");
-                when(subscriptionTargetResolver.resolveOverseasSymbols()).thenReturn(trKeys);
-                when(sessionManager.subscribeOverseasSymbols(trKeys))
-                        .thenReturn(new SubscriptionResult(2, 2));
+            List<String> trKeys = List.of("DNASAAPL", "DNYSSPY");
+            when(subscriptionTargetResolver.resolveOverseasSymbols()).thenReturn(trKeys);
+            when(sessionManager.subscribeOverseasSymbols(trKeys))
+                    .thenReturn(new SubscriptionResult(2, 2));
 
-                // Act
-                scheduler.openOverseasSession();
+            // Act
+            ListAppender<ILoggingEvent> listAppender =
+                    captureSchedulerLogs(scheduler::openOverseasSession);
 
-                // Assert
-                boolean hasInfoLog =
-                        listAppender.list.stream()
-                                .anyMatch(
-                                        event ->
-                                                event.getLevel() == Level.INFO
-                                                        && event.getFormattedMessage()
-                                                                .contains("구독 성공: 2/2개"));
-                assertThat(hasInfoLog).isTrue();
-            } finally {
-                schedulerLogger.detachAppender(listAppender);
-                listAppender.stop();
-            }
+            // Assert
+            boolean hasInfoLog =
+                    listAppender.list.stream()
+                            .anyMatch(
+                                    event ->
+                                            event.getLevel() == Level.INFO
+                                                    && event.getFormattedMessage()
+                                                            .contains("구독 성공: 2/2개"));
+            assertThat(hasInfoLog).isTrue();
         }
     }
 

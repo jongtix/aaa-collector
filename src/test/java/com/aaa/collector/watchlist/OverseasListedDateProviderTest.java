@@ -22,8 +22,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -36,6 +38,34 @@ class OverseasListedDateProviderTest {
 
     private MockRestServiceServer mockServer;
     private OverseasListedDateProvider provider;
+
+    /** 호출 즉시 {@link IOException}을 던져 네트워크 단절을 재현하는 응답 생성기. */
+    private static ResponseCreator connectionReset() {
+        return request -> {
+            throw new IOException("connection reset");
+        };
+    }
+
+    /**
+     * 실제 서버 호출 없이 150ms 점유 후 정상 차트 응답을 돌려주는 인터셉터 — 점유 중인 요청 수({@code inFlight})의 최댓값을 {@code
+     * maxObserved}에 기록해 동시 호출 상한을 관찰한다.
+     */
+    private static ClientHttpRequestInterceptor inFlightTrackingInterceptor(
+            AtomicInteger inFlight, AtomicInteger maxObserved) {
+        return (request, body, execution) -> {
+            int now = inFlight.incrementAndGet();
+            maxObserved.updateAndGet(m -> Math.max(m, now));
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                inFlight.decrementAndGet();
+            }
+            return new MockClientHttpResponse(
+                    chartJson(1_694_698_200L).getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+        };
+    }
 
     @BeforeEach
     void setUp() {
@@ -141,12 +171,7 @@ class OverseasListedDateProviderTest {
         @Test
         @DisplayName("네트워크 예외(IOException) — 예외 미전파, null 반환")
         void networkException_returnsNullWithoutException() {
-            mockServer
-                    .expect(method(HttpMethod.GET))
-                    .andRespond(
-                            request -> {
-                                throw new IOException("connection reset");
-                            });
+            mockServer.expect(method(HttpMethod.GET)).andRespond(connectionReset());
 
             LocalDate result = provider.fetch("ARM");
 
@@ -169,22 +194,7 @@ class OverseasListedDateProviderTest {
             RestClient trackingClient =
                     RestClient.builder()
                             .baseUrl("https://query1.finance.yahoo.com")
-                            .requestInterceptor(
-                                    (request, body, execution) -> {
-                                        int now = inFlight.incrementAndGet();
-                                        maxObserved.updateAndGet(m -> Math.max(m, now));
-                                        try {
-                                            Thread.sleep(150);
-                                        } catch (InterruptedException e) {
-                                            Thread.currentThread().interrupt();
-                                        } finally {
-                                            inFlight.decrementAndGet();
-                                        }
-                                        return new MockClientHttpResponse(
-                                                chartJson(1_694_698_200L)
-                                                        .getBytes(StandardCharsets.UTF_8),
-                                                HttpStatus.OK);
-                                    })
+                            .requestInterceptor(inFlightTrackingInterceptor(inFlight, maxObserved))
                             .build();
             OverseasListedDateProvider limitedProvider =
                     new OverseasListedDateProvider(trackingClient, maxConcurrent);

@@ -19,6 +19,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.RestClient;
 
 @DisplayName("FinraCdnDailyFileClient")
@@ -36,6 +37,13 @@ class FinraCdnDailyFileClientTest {
         mockServer = MockRestServiceServer.bindTo(builder).build();
         properties = new FinraCdnShortSaleBackfillProperties();
         client = new FinraCdnDailyFileClient(builder.build(), properties);
+    }
+
+    /** 호출 즉시 {@link IOException}을 던져 CDN 연결 타임아웃을 재현하는 응답 생성기. */
+    private static ResponseCreator connectTimeout() {
+        return request -> {
+            throw new IOException("connect timed out");
+        };
     }
 
     private static String cnmsUrl(String yyyymmdd) {
@@ -202,12 +210,7 @@ class FinraCdnDailyFileClientTest {
         @Test
         @DisplayName("CNMS 타임아웃/연결 실패 → Absent(TRANSIENT_ERROR)를 반환하고 예외를 전파하지 않는다")
         void cnmsTimeout_returnsTransientErrorWithoutThrowing() {
-            mockServer
-                    .expect(requestTo(cnmsUrl("20180801")))
-                    .andRespond(
-                            request -> {
-                                throw new IOException("connect timed out");
-                            });
+            mockServer.expect(requestTo(cnmsUrl("20180801"))).andRespond(connectTimeout());
 
             FinraCdnFetchResult result = client.fetch(LocalDate.of(2018, 8, 1));
 
