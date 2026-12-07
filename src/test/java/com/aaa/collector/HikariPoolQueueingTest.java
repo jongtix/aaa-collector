@@ -1,7 +1,7 @@
 package com.aaa.collector;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.aaa.collector.market.indicator.MarketIndicatorLastSuccessRepository;
 import com.aaa.collector.observability.BackfillDensityRepository;
@@ -27,6 +27,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
@@ -143,6 +144,53 @@ class HikariPoolQueueingTest {
             }
         }
 
+        /**
+         * 큐잉 검증용 워커 본문 — 출발선이 열리면 커넥션을 얻어 50ms 점유한 뒤 probe 행 1건을 INSERT한다. 성공 시 {@code
+         * successCount}를 증가시키고, 인터럽트·SQL 예외는 {@code failures}에 수집한다(인터럽트 플래그는 복원).
+         */
+        private void insertProbeRowAfterStart(
+                DataSource pool,
+                CountDownLatch startLine,
+                int taskNo,
+                AtomicInteger successCount,
+                Queue<Exception> failures) {
+            try {
+                startLine.await();
+                try (Connection conn = pool.getConnection()) {
+                    // 슬롯 점유 시간 — 후속 요청이 큐잉되도록 강제
+                    Thread.sleep(50);
+                    try (PreparedStatement ps =
+                            conn.prepareStatement(
+                                    "INSERT INTO pool_queueing_probe (task_no) VALUES (?)")) {
+                        ps.setInt(1, taskNo);
+                        ps.executeUpdate();
+                    }
+                }
+                successCount.incrementAndGet();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failures.add(e);
+            } catch (SQLException e) {
+                failures.add(e);
+            }
+        }
+
+        /**
+         * {@code action}이 던진 예외를 포착해 반환하되(예외가 없으면 {@code null}), 결과와 무관하게 {@code release}를 반드시
+         * 해제한다.
+         *
+         * <p>[W1] 단언이 실패(회귀: 타임아웃 미발생)해도 holder를 반드시 깨워야 ExecutorService close()의 awaitTermination이
+         * 무한 대기(hang)하지 않고 fail-fast로 단언 실패가 보고된다.
+         */
+        private Throwable catchThrowableThenRelease(
+                ThrowingCallable action, CountDownLatch release) {
+            try {
+                return catchThrowable(action);
+            } finally {
+                release.countDown();
+            }
+        }
+
         // @MX:NOTE: [AUTO] 큐잉 경로 결정적 재현 — pool=2 < requests=12 이므로 10개 작업이
         // 슬롯을 대기(큐잉)해야 한다. 각 작업이 커넥션을 잠시 점유(barrier로 동시 진입 보장)한 뒤
         // INSERT하여, 초과 요청이 타임아웃 없이 큐잉 후 전부 성공함과 저장 누락 0건을 검증한다.
@@ -167,29 +215,13 @@ class HikariPoolQueueingTest {
                         final int taskNo = i;
                         futures.add(
                                 vthreads.submit(
-                                        () -> {
-                                            try {
-                                                startLine.await();
-                                                try (Connection conn = pool.getConnection()) {
-                                                    // 슬롯 점유 시간 — 후속 요청이 큐잉되도록 강제
-                                                    Thread.sleep(50);
-                                                    try (PreparedStatement ps =
-                                                            conn.prepareStatement(
-                                                                    "INSERT INTO pool_queueing_probe"
-                                                                            + " (task_no) VALUES (?)")) {
-                                                        ps.setInt(1, taskNo);
-                                                        ps.executeUpdate();
-                                                    }
-                                                }
-                                                successCount.incrementAndGet();
-                                            } catch (InterruptedException e) {
-                                                Thread.currentThread().interrupt();
-                                                failures.add(e);
-                                            } catch (SQLException e) {
-                                                failures.add(e);
-                                            }
-                                            return null;
-                                        }));
+                                        () ->
+                                                insertProbeRowAfterStart(
+                                                        pool,
+                                                        startLine,
+                                                        taskNo,
+                                                        successCount,
+                                                        failures)));
                     }
                     startLine.countDown();
                     for (Future<?> f : futures) {
@@ -229,21 +261,17 @@ class HikariPoolQueueingTest {
                                     });
                     holding.await(); // 단일 슬롯 점유 확정
 
-                    try {
-                        // 두 번째 요청은 500ms 내 슬롯 확보 불가 → 타임아웃 예외
-                        assertThatThrownBy(
-                                        () -> {
-                                            try (Connection second = pool.getConnection()) {
-                                                assertThat(second).isNull(); // 도달하면 안 됨
-                                            }
-                                        })
-                                .isInstanceOf(SQLTransientConnectionException.class);
-                    } finally {
-                        // [W1] 단언이 실패(회귀: 타임아웃 미발생)해도 holder를 반드시 깨워야
-                        // ExecutorService close()의 awaitTermination이 무한 대기(hang)하지 않고
-                        // fail-fast로 단언 실패가 보고된다.
-                        release.countDown();
-                    }
+                    // 두 번째 요청은 500ms 내 슬롯 확보 불가 → 타임아웃 예외
+                    Throwable thrown =
+                            catchThrowableThenRelease(
+                                    () -> {
+                                        try (Connection second = pool.getConnection()) {
+                                            assertThat(second).isNull(); // 도달하면 안 됨
+                                        }
+                                    },
+                                    release);
+
+                    assertThat(thrown).isInstanceOf(SQLTransientConnectionException.class);
                     holder.get(); // 정상 경로: holder 완료 대기·예외 전파
                 }
             }

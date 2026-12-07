@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
@@ -677,6 +678,11 @@ class DailyOhlcvRepositoryTest {
                 "DROP USER IF EXISTS 'collector_restricted'@'%'";
 
         /**
+         * 테스트가 커밋한 stocks 행 id — {@link #cleanUpCommittedRows()} 정리 대상(NOT_SUPPORTED라 자동 롤백 없음).
+         */
+        private Long committedStockId;
+
+        /**
          * 프로덕션 멱등 삽입 SQL — {@code DailyOhlcvRepository#insertIgnoreDuplicate} 의 실제 쿼리와 동일해야 한다. 이
          * 상수를 통해 제한 사용자가 동일한 SQL을 실행하므로, 리포지토리 쿼리가 회귀(예: {@code ON DUPLICATE KEY UPDATE id=id}로
          * 되돌아감)할 경우 이 테스트도 함께 실패한다.
@@ -721,87 +727,90 @@ class DailyOhlcvRepositoryTest {
         @DisplayName("SELECT·INSERT 전용 사용자 — 중복 삽입 시 예외 없음 (INSERT IGNORE 전환 검증)")
         void insertIgnoreDuplicate_restrictedUser_noUpdatePrivilege_doesNotThrow()
                 throws SQLException {
-            // Arrange — savedStock이 예외를 던지면 아직 아무것도 커밋되지 않으므로 try 밖에 위치
+            // Arrange — 커밋된 stocks 행은 @AfterEach(cleanUpCommittedRows)가 정리한다
             Stock stock = savedStock("012330"); // 현대모비스
+            committedStockId = stock.getId();
             LocalDate date = LocalDate.of(2026, 6, 10);
 
-            try {
-                // daily_ohlcv seed 삽입 (리포지토리 경유 — 커밋됨)
-                dailyOhlcvRepository.insertIgnoreDuplicate(
-                        stock.getId(),
-                        date,
-                        new BigDecimal("270000.0000"),
-                        new BigDecimal("275000.0000"),
-                        new BigDecimal("268000.0000"),
-                        new BigDecimal("272000.0000"),
-                        500_000L,
-                        136_000_000_000L);
+            // daily_ohlcv seed 삽입 (리포지토리 경유 — 커밋됨)
+            dailyOhlcvRepository.insertIgnoreDuplicate(
+                    stock.getId(),
+                    date,
+                    new BigDecimal("270000.0000"),
+                    new BigDecimal("275000.0000"),
+                    new BigDecimal("268000.0000"),
+                    new BigDecimal("272000.0000"),
+                    500_000L,
+                    136_000_000_000L);
 
-                String jdbcUrl =
-                        "jdbc:mysql://"
-                                + MYSQL.getHost()
-                                + ":"
-                                + MYSQL.getMappedPort(3306)
-                                + "/"
-                                + MYSQL.getDatabaseName();
+            String jdbcUrl =
+                    "jdbc:mysql://"
+                            + MYSQL.getHost()
+                            + ":"
+                            + MYSQL.getMappedPort(3306)
+                            + "/"
+                            + MYSQL.getDatabaseName();
 
-                // 제한 사용자 생성 (SELECT, INSERT only — UPDATE 권한 없음)
-                setupRestrictedUser();
+            // 제한 사용자 생성 (SELECT, INSERT only — UPDATE 권한 없음)
+            setupRestrictedUser();
 
-                // DMI_CONSTANT_DB_PASSWORD 회피: System.getProperty()로 런타임 해석 — getConnection 인자가 비상수
-                String restrictedPass =
-                        System.getProperty("test.restricted.db.password", RESTRICTED_PASS);
+            // DMI_CONSTANT_DB_PASSWORD 회피: System.getProperty()로 런타임 해석 — getConnection 인자가 비상수
+            String restrictedPass =
+                    System.getProperty("test.restricted.db.password", RESTRICTED_PASS);
 
-                // Act & Assert — 제한 사용자로 동일 (stock_id, trade_date) 중복 삽입
-                // ON DUPLICATE KEY UPDATE 쿼리라면 MySQL이 UPDATE 권한을 검사하여 SQL 1142 발생
-                // INSERT IGNORE 쿼리라면 중복 행을 무시하고 예외 없이 완료
-                assertThatNoException()
-                        .isThrownBy(
-                                () -> {
-                                    try (Connection restrictedConn =
-                                                    DriverManager.getConnection(
-                                                            jdbcUrl,
-                                                            RESTRICTED_USER,
-                                                            restrictedPass);
-                                            PreparedStatement ps =
-                                                    restrictedConn.prepareStatement(
-                                                            PRODUCTION_INSERT_SQL)) {
-                                        restrictedConn.setAutoCommit(true);
-                                        ps.setLong(1, stock.getId());
-                                        ps.setObject(2, date);
-                                        ps.setBigDecimal(3, new BigDecimal("999000.0000"));
-                                        ps.setBigDecimal(4, new BigDecimal("999000.0000"));
-                                        ps.setBigDecimal(5, new BigDecimal("999000.0000"));
-                                        ps.setBigDecimal(6, new BigDecimal("999000.0000"));
-                                        ps.setLong(7, 9_999_999L);
-                                        ps.setLong(8, 999_999_999_999L);
-                                        ps.executeUpdate();
-                                    }
-                                });
+            // Act & Assert — 제한 사용자로 동일 (stock_id, trade_date) 중복 삽입
+            // ON DUPLICATE KEY UPDATE 쿼리라면 MySQL이 UPDATE 권한을 검사하여 SQL 1142 발생
+            // INSERT IGNORE 쿼리라면 중복 행을 무시하고 예외 없이 완료
+            assertThatNoException()
+                    .isThrownBy(
+                            () -> {
+                                try (Connection restrictedConn =
+                                                DriverManager.getConnection(
+                                                        jdbcUrl, RESTRICTED_USER, restrictedPass);
+                                        PreparedStatement ps =
+                                                restrictedConn.prepareStatement(
+                                                        PRODUCTION_INSERT_SQL)) {
+                                    restrictedConn.setAutoCommit(true);
+                                    ps.setLong(1, stock.getId());
+                                    ps.setObject(2, date);
+                                    ps.setBigDecimal(3, new BigDecimal("999000.0000"));
+                                    ps.setBigDecimal(4, new BigDecimal("999000.0000"));
+                                    ps.setBigDecimal(5, new BigDecimal("999000.0000"));
+                                    ps.setBigDecimal(6, new BigDecimal("999000.0000"));
+                                    ps.setLong(7, 9_999_999L);
+                                    ps.setLong(8, 999_999_999_999L);
+                                    ps.executeUpdate();
+                                }
+                            });
 
-                // 행 수 검증 — 리포지토리로 확인 (중복 행 추가 없음)
-                long count = dailyOhlcvRepository.countByStockId(stock.getId());
-                assertThat(count).isEqualTo(1L);
+            // 행 수 검증 — 리포지토리로 확인 (중복 행 추가 없음)
+            long count = dailyOhlcvRepository.countByStockId(stock.getId());
+            assertThat(count).isEqualTo(1L);
+        }
 
-            } finally {
-                // 정리 — 어설션 실패 여부와 무관하게 항상 실행 (NOT_SUPPORTED: 자동 롤백 없음)
-                // DELETE·DROP USER IF EXISTS는 행/사용자가 없어도 안전한 no-op
+        /**
+         * 정리 — 어설션 실패 여부와 무관하게 항상 실행 (NOT_SUPPORTED: 자동 롤백 없음). DELETE·DROP USER IF EXISTS는 행/사용자가
+         * 없어도 안전한 no-op이다. stocks 행 커밋 전에 실패했다면({@code committedStockId == null}) 지울 데이터가 없다.
+         */
+        @AfterEach
+        void cleanUpCommittedRows() throws SQLException {
+            if (committedStockId != null) {
                 try (Connection adminConn = openRootConnection()) {
                     adminConn.setAutoCommit(true);
                     try (PreparedStatement ps =
                             adminConn.prepareStatement(
                                     "DELETE FROM daily_ohlcv WHERE stock_id = ?")) {
-                        ps.setLong(1, stock.getId());
+                        ps.setLong(1, committedStockId);
                         ps.executeUpdate();
                     }
                     try (PreparedStatement ps =
                             adminConn.prepareStatement("DELETE FROM stocks WHERE id = ?")) {
-                        ps.setLong(1, stock.getId());
+                        ps.setLong(1, committedStockId);
                         ps.executeUpdate();
                     }
                 }
-                dropRestrictedUser();
             }
+            dropRestrictedUser();
         }
     }
 }

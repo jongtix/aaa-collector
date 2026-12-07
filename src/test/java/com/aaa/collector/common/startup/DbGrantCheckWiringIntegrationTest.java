@@ -14,6 +14,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
@@ -188,6 +189,15 @@ class DbGrantCheckWiringIntegrationTest {
 
         @Autowired private DbGrantCheckRunner runner;
 
+        /**
+         * Restore — 같은 컨테이너를 재사용하는 클래스 내 다른 테스트가 오염되지 않도록 원복한다. 테스트 성패와 무관하게 실행되며, GRANT는 멱등이므로 회수가
+         * 일어나지 않았어도 안전하다.
+         */
+        @AfterEach
+        void restoreMarketCalendarUpdate() throws SQLException {
+            regrantMarketCalendarUpdate();
+        }
+
         @Test
         @DisplayName("market_calendar UPDATE 회수 시 run()이 DbGrantMissingException을 던진다(테이블명 포함)")
         void run_throwsDbGrantMissingException_whenMarketCalendarUpdateRevoked()
@@ -195,15 +205,10 @@ class DbGrantCheckWiringIntegrationTest {
             // Arrange
             revokeMarketCalendarUpdate();
 
-            try {
-                // Act & Assert
-                assertThatThrownBy(() -> runner.run(null))
-                        .isInstanceOf(DbGrantMissingException.class)
-                        .hasMessageContaining(MARKET_CALENDAR_TABLE);
-            } finally {
-                // Restore — 같은 컨테이너를 재사용하는 클래스 내 다른 테스트가 오염되지 않도록 원복한다.
-                regrantMarketCalendarUpdate();
-            }
+            // Act & Assert
+            assertThatThrownBy(() -> runner.run(null))
+                    .isInstanceOf(DbGrantMissingException.class)
+                    .hasMessageContaining(MARKET_CALENDAR_TABLE);
         }
 
         /**
