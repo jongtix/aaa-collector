@@ -34,7 +34,9 @@ FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4e
 # 흡수했다면 이 RUN 줄과 해당 테스트를 함께 삭제한다.
 # 추가(CVE-2026-140044, 2026-12-03): busybox/busybox-binsh/ssl_client 1.37.0-r31(HIGH)이 v1.84.0 Trivy 게이트에서
 # 걸렸다. 최신 21-jre-alpine digest도 r31을 담고 있고, Alpine 3.24 저장소에는 수정판 1.37.0-r32가 배포돼 있다.
-RUN apk upgrade --no-cache openssl libcrypto3 libssl3 libexpat brotli-libs busybox busybox-binsh ssl_client
+# 추가(CVE-2026-119373/119374/119379, 2026-12-09): sqlite-libs 3.53.4-r0(HIGH, gpg 의존)이 주간 CVE 스캔에서
+# 걸렸다. 최신 21-jre-alpine digest도 3.53.4-r0을 담고 있고, Alpine 3.24 저장소에는 수정판 3.54.1-r0이 배포돼 있다.
+RUN apk upgrade --no-cache openssl libcrypto3 libssl3 libexpat brotli-libs busybox busybox-binsh ssl_client sqlite-libs
 
 # 비루트 유저 생성 + 로그 디렉토리 준비 (read_only 컨테이너에서 collector 유저 쓰기 권한 보장)
 RUN addgroup -S -g 1004 collector && adduser -S -u 1004 collector -G collector \

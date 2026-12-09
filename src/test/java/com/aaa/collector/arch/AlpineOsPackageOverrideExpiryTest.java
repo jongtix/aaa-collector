@@ -20,9 +20,12 @@ import org.junit.jupiter.api.Test;
  * <p>2026-12-03에 busybox/busybox-binsh/ssl_client(CVE-2026-140044, 수정판 1.37.0-r32)가 같은 줄에 추가됐다. 만료
  * 시 busybox ≥ 1.37.0-r32도 함께 확인한다.
  *
+ * <p>2026-12-09에 sqlite-libs(CVE-2026-119373/119374/119379, 수정판 3.54.1-r0)가 같은 줄에 추가됐다.
+ *
  * <p><b>만료 시 조치</b>: 베이스 이미지가 리빌드되어 openssl ≥ 3.5.10-r0, busybox ≥ 1.37.0-r32, libexpat ≥ 2.8.4-r0,
- * brotli-libs ≥ 1.2.1-r0을 기본 포함하는지 {@code docker pull}+{@code apk info}로 확인한다. 흡수했다면 {@code
- * Dockerfile}의 {@code apk upgrade} 줄과 이 테스트를 함께 삭제한다. 아직 미흡수라면 {@link #REVIEW_BY}를 새 날짜로 갱신한다.
+ * brotli-libs ≥ 1.2.1-r0, sqlite-libs ≥ 3.54.1-r0을 기본 포함하는지 {@code docker pull}+{@code apk info}로
+ * 확인한다. 흡수했다면 {@code Dockerfile}의 {@code apk upgrade} 줄과 이 테스트를 함께 삭제한다. 아직 미흡수라면 {@link
+ * #REVIEW_BY}를 새 날짜로 갱신한다.
  */
 class AlpineOsPackageOverrideExpiryTest {
 
