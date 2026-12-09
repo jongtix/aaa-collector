@@ -18,6 +18,14 @@ import java.time.LocalDate;
  */
 public record T0rGateState(boolean active, LocalDate closingWindowEndDate) {
 
+    /**
+     * REQ-T0R-011 하한(리터럴) — 근본원인 B(T+0 예비치) 닫히는 창 구간의 시작일.
+     *
+     * <p>소급 정정 배치 제거 후 이 게이트가 유일한 사용처이므로 여기서 소유한다. 상한은 {@code
+     * t0r_correction_status.closing_window_end_date}에서 읽는다.
+     */
+    static final LocalDate CLOSING_WINDOW_START_DATE = LocalDate.of(2026, 6, 29);
+
     /** 게이트 비활성(구간 검사 생략) — completed_at이 이미 NOT NULL이거나, 마커 행 자체가 없는 방어적 fallback. */
     public static T0rGateState inactive() {
         return new T0rGateState(false, null);
@@ -28,8 +36,7 @@ public record T0rGateState(boolean active, LocalDate closingWindowEndDate) {
      *
      * <p>{@code active=false}면 항상 false(REQ-T0R-045). {@code active=true}면 {@code trade_date}가
      * {@code [2026-06-29, closingWindowEndDate]}(REQ-T0R-011 하한 리터럴 — {@link
-     * ShortSaleDomesticT0RevisionCorrectionService#CLOSING_WINDOW_START_DATE}와 동일 값 재사용) 구간에 속하면
-     * true(REQ-T0R-044).
+     * #CLOSING_WINDOW_START_DATE}) 구간에 속하면 true(REQ-T0R-044).
      *
      * @param tradeDate 대상 행의 거래일
      * @return true면 이번 실행에서 defer(acml_vol·vol_rate_verified_at 모두 미기록, 다음 실행에서 자동 재평가)
@@ -38,8 +45,7 @@ public record T0rGateState(boolean active, LocalDate closingWindowEndDate) {
         if (!active) {
             return false;
         }
-        return !tradeDate.isBefore(
-                        ShortSaleDomesticT0RevisionCorrectionService.CLOSING_WINDOW_START_DATE)
+        return !tradeDate.isBefore(CLOSING_WINDOW_START_DATE)
                 && !tradeDate.isAfter(closingWindowEndDate);
     }
 }

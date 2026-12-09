@@ -182,7 +182,7 @@ import org.springframework.transaction.support.TransactionTemplate;
             // (smoke 회귀 방지).
             OverseasListedDateProvider.class,
             // SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M7: T0R 완료 마커 조회 신규 JpaRepository 빈
-            // 모킹 — ShortSaleDomesticCorrectionScheduler/ShortSaleDomesticT0RevisionScheduler가 의존
+            // 모킹 — ShortSaleDomesticCorrectionScheduler가 의존
             // (smoke 회귀 방지).
             T0rCorrectionStatusRepository.class
         })

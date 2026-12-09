@@ -75,10 +75,7 @@ class T0rCorrectionMarkerGateIntegrationTest {
     /** V46 마이그레이션이 시딩하는 잠정값 — 닫히는 창 상한(2026-08-06). */
     private static final LocalDate WINDOW_END = LocalDate.of(2026, 8, 6);
 
-    /**
-     * REQ-T0R-011 하한 리터럴 — {@code T0rGateState}·{@code
-     * ShortSaleDomesticT0RevisionCorrectionService}와 동일 값.
-     */
+    /** REQ-T0R-011 하한 리터럴 — {@link T0rGateState#CLOSING_WINDOW_START_DATE}와 동일 값. */
     private static final LocalDate WINDOW_START = LocalDate.of(2026, 6, 29);
 
     private static final KisAccountCredential ISA =
