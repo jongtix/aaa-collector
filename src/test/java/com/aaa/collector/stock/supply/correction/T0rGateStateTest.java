@@ -14,6 +14,12 @@ import org.junit.jupiter.api.Test;
 @DisplayName("T0rGateState 단위 테스트")
 class T0rGateStateTest {
 
+    @Test
+    @DisplayName("REQ-T0R-011 하한 리터럴 — CLOSING_WINDOW_START_DATE == 2026-06-29")
+    void closingWindowStartDate_isReqT0R011Literal() {
+        assertThat(T0rGateState.CLOSING_WINDOW_START_DATE).isEqualTo(LocalDate.of(2026, 6, 29));
+    }
+
     @Nested
     @DisplayName("inactive() — REQ-T0R-045")
     class Inactive {
