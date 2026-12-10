@@ -21,9 +21,10 @@ import org.springframework.stereotype.Component;
  * <p>매 실행 시작 시 {@code t0r_correction_status}를 1회 조회해 {@link T0rGateState}를 구성하고, Track 1·Track 2
  * 양쪽에 동일하게 전달한다(REQ-T0R-043~045) — {@code completed_at}이 NULL이면 닫히는 창 구간의 행이 defer된다.
  *
- * <p>{@code daily_ohlcv} 배치({@code BatchCrons.DOMESTIC_DAILY_CHAIN_CRON}, 평일 19:00 KST) 적재 완료 이후
- * 시각에 발화해야 한다(REQ-SSVC-030). 요일 제한 없이 매일 발화한다 — Track 1 레거시 백로그·REVISION_SUSPECTED 자동 재시도는 요일과 무관하게
- * 처리 대상이 존재할 수 있다({@code FinraCdnShortSaleBackfillScheduler}와 동일 근거).
+ * <p>{@code daily_ohlcv} 배치({@code BatchCrons.DOMESTIC_DAILY_CHAIN_CRON}, 평일 21:00 KST)보다 앞선 20:00에
+ * 발화한다 (SPEC-COLLECTOR-AFTERMKT-001 D-OD-1) — 당일 행은 아직 적재 전이므로 다음 날 실행에서 검증된다(REQ-SSVC-030). 요일 제한
+ * 없이 매일 발화한다 — Track 1 레거시 백로그·REVISION_SUSPECTED 자동 재시도는 요일과 무관하게 처리 대상이 존재할 수 있다({@code
+ * FinraCdnShortSaleBackfillScheduler}와 동일 근거).
  */
 @Slf4j
 @Component
@@ -38,7 +39,8 @@ public class ShortSaleDomesticCorrectionScheduler {
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     /**
-     * SSVC 정정 배치 cron 진입점 — 기본 매일 20:00 KST(daily_ohlcv 19:00 KST 적재 완료 이후 여유, REQ-SSVC-030).
+     * SSVC 정정 배치 cron 진입점 — 기본 매일 20:00 KST(daily_ohlcv 21:00 KST 체인보다 앞서 실행, 당일 행은 다음 실행에서 검증 —
+     * REQ-SSVC-030, SPEC-COLLECTOR-AFTERMKT-001 D-OD-1).
      *
      * <p>실행 중(single-flight) 재발화는 스킵하고, 내부 예외는 흡수해 스케줄러 스레드를 보호한다({@code FinraCdn} 패턴 답습).
      */
