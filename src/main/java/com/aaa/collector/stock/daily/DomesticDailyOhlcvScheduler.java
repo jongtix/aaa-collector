@@ -13,18 +13,19 @@ import org.springframework.stereotype.Component;
 /**
  * 국내 일봉 OHLCV 수집 스케줄러.
  *
- * <p>평일 19:00 KST({@code 0 0 19 * * MON-FRI}, {@code Asia/Seoul}) — T+0 데이터 정착 확인 여유
- * (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, v0.5.0 재설계). 배포 전 다일(3거래일 이상) 재확인
- * 프로브(REQ-T0R-006) 통과가 배포 전제조건이다.
+ * <p>평일 21:00 KST({@link BatchCrons#DOMESTIC_DAILY_CHAIN_CRON}, {@code Asia/Seoul}) — KRX
+ * 애프터마켓(16:00~20:00) 종료 후 데이터 확정 시각에 수집한다(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001). 21:00은 작업값이며 실측
+ * 정착 시각에 따라 데이터 확정 시각과 함께 옮긴다(REQ-AMK-009).
  *
  * <p>{@code fixedDelay}/{@code fixedRate} 미사용 — Virtual Threads 버그 회피(ADR-008, REQ-BATCH-051).
  *
  * <p>수집/발행 중 예외가 발생해도 흡수하여 스케줄러가 종료되지 않게 한다.
  *
  * <p>인라인 체인(SPEC-COLLECTOR-BATCH-002 REQ-BATCH2-001~004): 일봉 수집 + {@code stream:daily:complete} 발행
- * 완료 후 수급 3종 수집({@link DomesticSupplyDemandCollectionService#collectAll})을 인라인 후속 단계로 호출한다. 신규
- * {@code @Scheduled}/cron을 추가하지 않는다(REQ-BATCH2-004). 일봉 단계와 수급 단계를 분리된 try로 감싸 — 일봉 실패가 수급을 막지
- * 않으며(REQ-BATCH2-002), 수급 예외가 스케줄러 스레드를 종료시키지 않는다(REQ-BATCH2-003).
+ * 완료 후 체인용 수급 2종(투자자·공매도) 수집({@link DomesticSupplyDemandCollectionService#collectAll})을 인라인 후속 단계로
+ * 호출한다. 신용잔고는 독립 트리거로 분리됐다(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002). 신규 {@code @Scheduled}/cron을
+ * 추가하지 않는다(REQ-BATCH2-004). 일봉 단계와 수급 단계를 분리된 try로 감싸 — 일봉 실패가 수급을 막지 않으며(REQ-BATCH2-002), 수급 예외가
+ * 스케줄러 스레드를 종료시키지 않는다(REQ-BATCH2-003).
  */
 @Slf4j
 @Component
@@ -42,7 +43,7 @@ public class DomesticDailyOhlcvScheduler {
     private final BatchMetrics batchMetrics;
 
     /**
-     * 국내 일봉 수집 배치 진입점 (REQ-BATCH-050, REQ-BATCH-051) + 수급 3종 인라인 체인(REQ-BATCH2-001~004).
+     * 국내 일봉 수집 배치 진입점 (REQ-BATCH-050, REQ-BATCH-051) + 체인용 수급 2종 인라인 체인(REQ-BATCH2-001~004).
      *
      * <p>예외 흡수: 일봉 수집·발행, 수급 수집 각 단계의 예외가 전파되어 스케줄러 스레드가 종료되는 것을 방지한다. 일봉 단계 예외는 수급 단계를 막지 않는다(단계 간
      * 독립). 예외는 ERROR 로그로 남긴다.
@@ -54,7 +55,7 @@ public class DomesticDailyOhlcvScheduler {
         LocalDate today = LocalDate.now(KST);
         log.info("[domestic-daily] 수집 배치 시작 — {}", today);
         collectDailyOhlcv(today);
-        // REQ-BATCH2-001/002: 일봉 발행 후(또는 일봉 실패 시에도) 수급 3종 인라인 트리거 — 단계 간 독립
+        // REQ-BATCH2-001/002: 일봉 발행 후(또는 일봉 실패 시에도) 체인용 수급 2종 인라인 트리거 — 단계 간 독립
         collectSupplyDemand(today);
     }
 
@@ -79,7 +80,7 @@ public class DomesticDailyOhlcvScheduler {
         }
     }
 
-    /** 수급 3종 인라인 수집. 예외를 체인 내부에서 격리하여 스케줄러 스레드 종료를 방지한다(REQ-BATCH2-003). */
+    /** 체인용 수급 2종 인라인 수집. 예외를 체인 내부에서 격리하여 스케줄러 스레드 종료를 방지한다(REQ-BATCH2-003). */
     @SuppressWarnings("PMD.AvoidCatchingGenericException") // 수급 예외 격리 — 스케줄러 스레드 종료 방지
     private void collectSupplyDemand(LocalDate today) {
         try {

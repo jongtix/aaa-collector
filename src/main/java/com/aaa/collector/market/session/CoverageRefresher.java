@@ -7,6 +7,7 @@ import com.aaa.collector.backfill.BackfillStatusRepository;
 import com.aaa.collector.observability.BackfillDensityMetrics;
 import com.aaa.collector.observability.CoverageMetrics;
 import com.aaa.collector.observability.WatermarkSeries;
+import com.aaa.collector.schedule.BatchCrons;
 import com.aaa.collector.stock.DailyOhlcvRepository;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.StockRepository;
@@ -44,8 +45,27 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class CoverageRefresher {
 
-    /** KRX 커버리지 계산 cron — 15:30 KST 마감 + 4h deadline(19:30) 직후. */
-    static final String KRX_CRON = "0 35 19 * * *";
+    /**
+     * KRX 커버리지 계산 시각 = 국내 일봉 체인 발화 + 35분(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(a)). 35분은 체인 소요
+     * p95 + 10분 여유를 덮는 값이다 — p95 + 10분이 35분을 넘으면 값을 바꾸기 전에 사용자에게 올린다.
+     */
+    private static final int KRX_COVERAGE_DELAY_MINUTES = 35;
+
+    private static final int KRX_COVERAGE_MINUTE_OF_DAY =
+            BatchCrons.DOMESTIC_DAILY_CHAIN_HOUR * 60
+                    + BatchCrons.DOMESTIC_DAILY_CHAIN_MINUTE
+                    + KRX_COVERAGE_DELAY_MINUTES;
+
+    /**
+     * KRX 커버리지 계산 cron — 매일 21:35 KST(체인 21:00 + 35분). 체인 시·분 상수에서 파생한 컴파일 타임 상수라 체인 cron과 함께
+     * 움직인다(REQ-AMK-003). 자정을 넘기는 시각(체인 23:25 이후)은 표현하지 못한다.
+     */
+    static final String KRX_CRON =
+            "0 "
+                    + KRX_COVERAGE_MINUTE_OF_DAY % 60
+                    + " "
+                    + KRX_COVERAGE_MINUTE_OF_DAY / 60
+                    + " * * *";
 
     /** US 커버리지 계산 cron — 16:00 ET 마감 + 4h deadline(20:00 ET) 이후 KST 아침. */
     static final String US_CRON = "0 0 10 * * *";
