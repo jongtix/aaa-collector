@@ -8,8 +8,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Objects;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -164,10 +167,10 @@ class BatchCronsTest {
 
             @Test
             @DisplayName(
-                    "DOMESTIC_DAILY_CHAIN_CRON은 DomesticDailyOhlcvScheduler 원본 리터럴과 일치해야 한다"
-                            + " (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, v0.5.0 19:00 재설계)")
-            void domesticDailyChainCron_matchesOriginalLiteral() {
-                assertEquals("0 0 19 * * MON-FRI", BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
+                    "DOMESTIC_DAILY_CHAIN_CRON은 평일 21:00 KST다"
+                            + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, AC-001(1) — KRX 애프터마켓 종료 후)")
+            void domesticDailyChainCron_is2100Weekdays() {
+                assertEquals("0 0 21 * * MON-FRI", BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
             }
 
             @Test
@@ -437,6 +440,35 @@ class BatchCronsTest {
     }
 
     @Nested
+    @DisplayName("데이터 확정 시각 상수 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-003, AC-001(4))")
+    class DataConfirmedTime {
+
+        @Test
+        @DisplayName("데이터 확정 시각은 21:00이다")
+        void dataConfirmedTime_is2100() {
+            assertEquals(LocalTime.of(21, 0), BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME);
+        }
+
+        @Test
+        @DisplayName("데이터 확정 시각의 시·분은 체인 cron의 당일 발화 시·분과 같다")
+        void dataConfirmedTime_equalsChainFireTime() {
+            // 2026-06-22(월) 0시 이후 첫 발화 — 체인 cron이 바뀌면 확정 시각도 같이 움직여야 한다
+            LocalDateTime next =
+                    CronExpression.parse(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON)
+                            .next(LocalDateTime.of(2026, 6, 22, 0, 0));
+            LocalTime chainFire = Objects.requireNonNull(next, "체인 cron 발화 없음").toLocalTime();
+
+            assertEquals(chainFire, BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME);
+        }
+
+        @Test
+        @DisplayName("신용잔고 cron은 체인 이동과 무관하게 19:00에 머문다(REQ-AMK-002)")
+        void creditBalanceCron_staysAt1900() {
+            assertEquals("0 0 19 * * MON-FRI", BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
+        }
+    }
+
+    @Nested
     @DisplayName("신용잔고 독립 트리거 상수 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002/003, AC-001(2)(3))")
     class CreditBalanceConstant {
 
@@ -538,6 +570,20 @@ class BatchCronsTest {
                             "schedule/BatchRunRegistry.java",
                             "schedule/catchup/CatchUpRunner.java")) {
                 assertBinds(path, "DOMESTIC_CREDIT_BALANCE_CRON", "DOMESTIC_CREDIT_BALANCE_ZONE");
+            }
+        }
+
+        @Test
+        @DisplayName(
+                "체인 cron/zone 상수는 DomesticDailyOhlcvScheduler·BatchRunRegistry·CatchUpRunner가 모두 참조해야 한다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-003, AC-001(5))")
+        void chainConstant_boundByAllConsumers() {
+            for (String path :
+                    List.of(
+                            "stock/daily/DomesticDailyOhlcvScheduler.java",
+                            "schedule/BatchRunRegistry.java",
+                            "schedule/catchup/CatchUpRunner.java")) {
+                assertBinds(path, "DOMESTIC_DAILY_CHAIN_CRON", "DOMESTIC_DAILY_CHAIN_ZONE");
             }
         }
 

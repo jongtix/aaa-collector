@@ -41,14 +41,14 @@ class DomesticDailyOhlcvSchedulerTest {
 
         @Test
         @DisplayName(
-                "cron='0 0 19 * * MON-FRI', zone='Asia/Seoul' (AC-6 S6-1, S6-2,"
-                        + " SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 v0.5.0 재설계)")
+                "cron='0 0 21 * * MON-FRI', zone='Asia/Seoul' (AC-6 S6-1, S6-2,"
+                        + " SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001 — KRX 애프터마켓 종료 후 21:00)")
         void collectDaily_hasCorrectScheduledAnnotation() throws NoSuchMethodException {
             Method method = DomesticDailyOhlcvScheduler.class.getMethod("collectDaily");
             Scheduled scheduled = method.getAnnotation(Scheduled.class);
 
             assertThat(scheduled).isNotNull();
-            assertThat(scheduled.cron()).isEqualTo("0 0 19 * * MON-FRI");
+            assertThat(scheduled.cron()).isEqualTo("0 0 21 * * MON-FRI");
             assertThat(scheduled.zone()).isEqualTo("Asia/Seoul");
         }
 

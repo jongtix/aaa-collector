@@ -14,13 +14,17 @@ import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.observability.BackfillDensityMetrics;
 import com.aaa.collector.observability.CoverageMetrics;
 import com.aaa.collector.observability.WatermarkSeries;
+import com.aaa.collector.schedule.BatchCrons;
 import com.aaa.collector.stock.DailyOhlcvRepository;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.StockRepository;
 import com.aaa.collector.stock.enums.AssetType;
 import com.aaa.collector.stock.enums.Market;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +36,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -77,6 +82,37 @@ class CoverageRefresherTest {
                 .assetType(AssetType.STOCK)
                 .listedDate(listedDate)
                 .build();
+    }
+
+    @Nested
+    @DisplayName("KRX 커버리지 cron (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(a), AC-007(1)(2))")
+    class KrxCoverageCron {
+
+        @Test
+        @DisplayName("KRX_CRON은 매일 21:35 KST다")
+        void krxCron_is2135() {
+            assertThat(CoverageRefresher.KRX_CRON).isEqualTo("0 35 21 * * *");
+        }
+
+        @Test
+        @DisplayName("KRX 커버리지 발화 시각은 국내 일봉 체인 발화 시각보다 35분 뒤다")
+        void krxCron_fires35MinutesAfterChain() {
+            // Arrange — 2026-06-22(월) 0시 이후 각 cron의 첫 발화
+            LocalDateTime mondayMidnight = LocalDateTime.of(2026, 6, 22, 0, 0);
+            LocalDateTime chain =
+                    CronExpression.parse(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON).next(mondayMidnight);
+            LocalDateTime coverage =
+                    CronExpression.parse(CoverageRefresher.KRX_CRON).next(mondayMidnight);
+
+            // Act
+            Duration gap =
+                    Duration.between(
+                            Objects.requireNonNull(chain, "체인 발화 없음"),
+                            Objects.requireNonNull(coverage, "커버리지 발화 없음"));
+
+            // Assert
+            assertThat(gap).isEqualTo(Duration.ofMinutes(35));
+        }
     }
 
     @Nested

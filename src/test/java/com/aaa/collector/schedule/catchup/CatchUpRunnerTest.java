@@ -7,6 +7,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -153,11 +154,11 @@ class CatchUpRunnerTest {
 
         @Test
         @DisplayName(
-                "평일 19:10 KST, lastLoad = 전날 → shouldRun=true"
-                        + " (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)")
+                "평일 21:10 KST, lastLoad = 전날 → shouldRun=true"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)")
         void whenDailyMissed_thenTriggered() {
-            // Arrange: 2026-06-22(월) 19:10 KST(19:00 슬롯 + grace 300s 경과), lastLoad = 전날 22:00 KST
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
+            // Arrange: 2026-06-22(월) 21:10 KST(21:00 슬롯 + grace 300s 경과), lastLoad = 전날 22:00 KST
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 10, 0, 0, KST).toInstant();
             LocalDateTime yesterday = LocalDateTime.of(2026, 6, 21, 22, 0, 0);
 
             Clock clock = Clock.fixed(now, KST);
@@ -230,12 +231,12 @@ class CatchUpRunnerTest {
 
         @Test
         @DisplayName(
-                "lastLoad = 오늘 19:05 KST (expectedLastFire=19:00 이후) → shouldRun=false"
-                        + " (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)")
+                "lastLoad = 오늘 21:05 KST (expectedLastFire=21:00 이후) → shouldRun=false"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)")
         void whenAlreadyLoaded_thenNoTrigger() {
-            // Arrange: 2026-06-22(월) 19:35 KST, lastLoad = 오늘 19:05 (19:00 이후)
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 35, 0, 0, KST).toInstant();
-            LocalDateTime alreadyLoaded = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            // Arrange: 2026-06-22(월) 21:35 KST, lastLoad = 오늘 21:05 (21:00 이후)
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 35, 0, 0, KST).toInstant();
+            LocalDateTime alreadyLoaded = LocalDateTime.of(2026, 6, 22, 21, 5, 0);
 
             Clock clock = Clock.fixed(now, KST);
             CatchUpRunner runner = buildRunner(clock, defaultProperties());
@@ -256,10 +257,10 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("일봉 적재됐어도 공매도 stale이면 → shouldRun=true")
         void whenShortSaleStale_thenTriggered() {
-            // Arrange: 2026-06-22(월) 19:10 KST(19:00 슬롯 + grace 300s 경과,
-            // SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 domestic-daily-chain 19:00 재설계)
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
-            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            // Arrange: 2026-06-22(월) 21:10 KST(21:00 슬롯 + grace 300s 경과,
+            // SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001 domestic-daily-chain 21:00)
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 10, 0, 0, KST).toInstant();
+            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 21, 5, 0);
             LocalDateTime stale = LocalDateTime.of(2026, 6, 21, 16, 0, 0);
 
             // chain: 일봉(fresh), investorTrend(fresh), shortSale(stale)
@@ -345,11 +346,11 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("AC-7: now == expectedLastFire + 300s → grace 미경과(경계) → shouldRun=false")
         void whenNowEqualsGraceDeadline_thenNotRun() {
-            // expectedLastFire = 2026-06-22(월) 19:00 KST
-            // (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)
-            // grace = 300s → deadline = 19:05:00
-            // now = 정확히 19:05:00 KST
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 5, 0, 0, KST).toInstant();
+            // expectedLastFire = 2026-06-22(월) 21:00 KST
+            // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)
+            // grace = 300s → deadline = 21:05:00
+            // now = 정확히 21:05:00 KST
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 5, 0, 0, KST).toInstant();
             LocalDateTime stale = LocalDateTime.of(2026, 6, 21, 16, 0, 0);
 
             Clock clock = Clock.fixed(now, KST);
@@ -374,9 +375,9 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("AC-16: now == expectedLastFire + 301s → grace 경과 → shouldRun=true")
         void whenNow1SecAfterGrace_thenRun() {
-            // now = 19:05:01 KST (grace deadline + 1s;
-            // SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 domestic-daily-chain 19:00 재설계)
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 5, 1, 0, KST).toInstant();
+            // now = 21:05:01 KST (grace deadline + 1s;
+            // SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001 domestic-daily-chain 21:00)
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 5, 1, 0, KST).toInstant();
             LocalDateTime stale = LocalDateTime.of(2026, 6, 21, 16, 0, 0);
 
             CatchUpUnit unit =
@@ -403,11 +404,11 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("첫 번째 단위 trigger가 예외를 던져도 두 번째 단위 trigger가 실행된다")
         void whenFirstUnitThrows_thenSecondUnitStillRuns() {
-            // Arrange: 2026-06-22(월) 19:15 KST — 두 단위 모두 grace 경과
-            // (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)
-            // 단위1: domestic-daily-chain (19:00 슬롯 + grace 300s → 19:05 deadline < 19:15)
-            // 단위2: domestic-invest-opinion (18:00 슬롯 + grace 300s → 18:05 deadline < 19:15)
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 15, 0, 0, KST).toInstant();
+            // Arrange: 2026-06-22(월) 21:15 KST — 두 단위 모두 grace 경과
+            // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)
+            // 단위1: domestic-daily-chain (21:00 슬롯 + grace 300s → 21:05 deadline < 21:15)
+            // 단위2: domestic-invest-opinion (18:00 슬롯 + grace 300s → 18:05 deadline < 21:15)
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 15, 0, 0, KST).toInstant();
             LocalDateTime stale = LocalDateTime.of(2026, 6, 21, 16, 0, 0);
 
             Runnable throwingTrigger = mock(Runnable.class);
@@ -463,10 +464,10 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("lastLoad = Optional.empty() → stale로 간주 → shouldRun=true")
         void whenLastLoadEmpty_thenStale() {
-            // Arrange: 2026-06-22(월) 19:10 KST(19:00 슬롯 + grace 300s 경과,
-            // SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 domestic-daily-chain 19:00 재설계),
+            // Arrange: 2026-06-22(월) 21:10 KST(21:00 슬롯 + grace 300s 경과,
+            // SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001 domestic-daily-chain 21:00),
             // lastLoad = empty
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 10, 0, 0, KST).toInstant();
 
             CatchUpUnit unit =
                     domesticDailyUnitWithLastLoad(
@@ -514,21 +515,78 @@ class CatchUpRunnerTest {
     }
 
     @Nested
+    @DisplayName(
+            "AC-004a(6): 체인 cron 21:00 same-day 판정 — 확정 시각 전 재시작은 체인을 재실행하지 않는다"
+                    + " (SPEC-COLLECTOR-AFTERMKT-001 D-OD-15)")
+    class ChainSameDayAroundConfirmation {
+
+        /** 거래일 D = 2026-06-22(월). 체인 외 단위가 stale로 보이지 않도록 D 20:00 적재값을 돌려준다. */
+        private final LocalDateTime freshForOtherUnits = LocalDateTime.of(2026, 6, 22, 20, 0, 0);
+
+        private void stubOtherDomesticUnitsFresh() {
+            // 신용잔고(19:00)·투자의견(18:00)·거시(19:00)·시장지표(17:05)·ETF(07:50, DATE) — 모두 D 당일 슬롯
+            when(creditBalanceRepository.findMaxCreatedAt())
+                    .thenReturn(Optional.of(freshForOtherUnits));
+            when(analystEstimateRepository.findMaxCreatedAt())
+                    .thenReturn(Optional.of(freshForOtherUnits));
+            when(macroIndicatorRepository.findMaxCreatedAt())
+                    .thenReturn(Optional.of(freshForOtherUnits));
+            when(marketIndicatorRepository.findMaxCreatedAt())
+                    .thenReturn(Optional.of(freshForOtherUnits));
+            when(etfRepresentativeHistoryRepository.findMaxEffectiveFrom())
+                    .thenReturn(Optional.of(freshForOtherUnits));
+        }
+
+        @Test
+        @DisplayName("D 20:59 재시작 — expectedLastFire가 직전 거래일 21:00이라 same-day 미충족, 체인 재실행 0회")
+        void restartAt2059_chainNotRerun() {
+            // Arrange — D 당일 일봉이 없어도(직전 거래일 적재만 있어도) 21:00 전에는 stale로 보지 않는다
+            Instant now = ZonedDateTime.of(2026, 6, 22, 20, 59, 0, 0, KST).toInstant();
+            stubOtherDomesticUnitsFresh();
+            CatchUpRunner runner = buildRunner(Clock.fixed(now, KST), defaultProperties());
+
+            // Act
+            runner.runCatchUp();
+
+            // Assert — 체인 단위는 최신성 조회 단계에 도달하지 않는다
+            verify(domesticDailyOhlcvScheduler, never()).collectDaily();
+            verifyNoInteractions(dailyOhlcvRepository);
+        }
+
+        @Test
+        @DisplayName("D 21:05:01 재시작 — 21:00 슬롯 + grace 300초 경과, 당일 일봉 미적재면 체인 재실행 1회")
+        void restartAt210501_chainRerunOnce() {
+            // Arrange — 일봉 최신 적재가 직전 거래일(D-3 금요일) 21:30이라 D 21:00 슬롯 기준 stale
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 5, 1, 0, KST).toInstant();
+            stubOtherDomesticUnitsFresh();
+            when(dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(any()))
+                    .thenReturn(Optional.of(LocalDateTime.of(2026, 6, 19, 21, 30, 0)));
+            CatchUpRunner runner = buildRunner(Clock.fixed(now, KST), defaultProperties());
+
+            // Act
+            runner.runCatchUp();
+
+            // Assert
+            verify(domesticDailyOhlcvScheduler, times(1)).collectDaily();
+        }
+    }
+
+    @Nested
     @DisplayName("AC-15: 순차 실행 — sleep 부재")
     class Ac15NoSleep {
 
         @Test
         @DisplayName("runCatchUp()이 합리적인 시간 내에 완료된다 (인위적 sleep 없음)")
         void runCatchUp_completesWithoutSleep() throws InterruptedException {
-            // now = 2026-06-22(월) 19:10 KST, fresh = 19:05 KST (모든 슬롯보다 이후)
-            // (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)
+            // now = 2026-06-22(월) 21:10 KST, fresh = 21:05 KST (모든 슬롯보다 이후)
+            // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)
             // 단위별 same-day/grace/stale 조건이 성립하는 경우만 stale 체크 → 최소 stubbing
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
-            // fresh: 오늘 19:05 KST — 07:50/17:05/18:00/19:00 슬롯 이후이므로 해당 단위들은 stale 아님
-            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 10, 0, 0, KST).toInstant();
+            // fresh: 오늘 21:05 KST — 07:50/17:05/18:00/19:00/21:00 슬롯 이후이므로 해당 단위들은 stale 아님
+            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 21, 5, 0);
 
             // 실제로 stale 체크까지 도달하는 단위만 stubbing (나머지는 same-day/grace 실패):
-            // domestic-daily-chain (19:00 KST, grace 경과): 3개 supplier
+            // domestic-daily-chain (21:00 KST, grace 경과): 3개 supplier
             // domestic-credit-balance (19:00 KST, grace 경과): creditBalance 1개 supplier
             when(dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(any()))
                     .thenReturn(Optional.of(fresh));
@@ -540,10 +598,10 @@ class CatchUpRunnerTest {
             // domestic-etf-representative (07:50 KST, grace 경과, DATE): 1개 supplier
             when(etfRepresentativeHistoryRepository.findMaxEffectiveFrom())
                     .thenReturn(Optional.of(fresh));
-            // domestic-invest-opinion (18:00 KST, grace 경과 — 19:00 재설계로 now=19:10이 18:05 deadline도
+            // domestic-invest-opinion (18:00 KST, grace 경과 — now=21:10이 18:05 deadline도
             // 초과해 새로 도달): 1개 supplier
             when(analystEstimateRepository.findMaxCreatedAt()).thenReturn(Optional.of(fresh));
-            // macro-external (19:00 KST, domestic-daily-chain과 동일 슬롯 — BatchCrons.java 기존 값,
+            // macro-external (19:00 KST, BatchCrons.java 기존 값,
             // grace 경과로 새로 도달): 1개 supplier
             when(macroIndicatorRepository.findMaxCreatedAt()).thenReturn(Optional.of(fresh));
             // overseas-shortsale/overseas-daily/financial-ratio: 각각 same-day 조건 미충족(ET 새벽 시각·토요일
@@ -582,10 +640,10 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("onApplicationReady()는 Virtual Thread를 띄우고 즉시 반환된다")
         void onApplicationReady_returnsImmediately() throws InterruptedException {
-            // AC-15와 동일한 now/fresh 시각 (19:10/19:05 KST) 및 동일한 stub 전략
-            // (SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2, domestic-daily-chain 19:00 재설계)
-            Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
-            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            // AC-15와 동일한 now/fresh 시각 (21:10/21:05 KST) 및 동일한 stub 전략
+            // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, domestic-daily-chain 21:00)
+            Instant now = ZonedDateTime.of(2026, 6, 22, 21, 10, 0, 0, KST).toInstant();
+            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 21, 5, 0);
 
             when(dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(any()))
                     .thenReturn(Optional.of(fresh));
@@ -766,7 +824,7 @@ class CatchUpRunnerTest {
         @Test
         @DisplayName("domestic-credit-balance 단위의 supplier는 credit_balance 최신 적재 시각을 조회한다")
         void creditBalanceUnit_readsCreditBalanceFreshness() {
-            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 21, 5, 0);
             when(creditBalanceRepository.findMaxCreatedAt()).thenReturn(Optional.of(fresh));
             CatchUpRunner runner =
                     buildRunner(Clock.fixed(Instant.now(), KST), defaultProperties());
