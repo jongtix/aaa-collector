@@ -21,6 +21,7 @@ import com.aaa.collector.stock.etf.EtfRepresentativeScheduler;
 import com.aaa.collector.stock.fundamental.FinancialRatioScheduler;
 import com.aaa.collector.stock.fundamental.InvestOpinionScheduler;
 import com.aaa.collector.stock.shortsale.overseas.ShortSaleOverseasScheduler;
+import com.aaa.collector.stock.supply.CreditBalanceScheduler;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -88,6 +89,7 @@ public class CatchUpRunner {
     private final MacroExternalScheduler macroExternalScheduler;
     private final MarketBatchScheduler marketBatchScheduler;
     private final EtfRepresentativeScheduler etfRepresentativeScheduler;
+    private final CreditBalanceScheduler creditBalanceScheduler;
 
     private final DailyOhlcvRepository dailyOhlcvRepository;
     private final InvestorTrendRepository investorTrendRepository;
@@ -238,9 +240,11 @@ public class CatchUpRunner {
     }
 
     /**
-     * 8개 catch-up 단위 레지스트리를 조립한다.
+     * catch-up 단위 레지스트리를 조립한다.
      *
-     * <p>domestic-daily-chain: 4개 lastLoad supplier — ANY-stale이면 단위 stale(AC-5).
+     * <p>domestic-daily-chain: 3개 lastLoad supplier(일봉·투자자·공매도) — ANY-stale이면 단위 stale(AC-5). 신용잔고는
+     * 체인에서 분리된 독립 트리거이므로 별도 단위(domestic-credit-balance)로 평가한다(SPEC-COLLECTOR-AFTERMKT-001
+     * REQ-AMK-002).
      */
     List<CatchUpUnit> buildRegistry() {
         return List.of(
@@ -254,9 +258,15 @@ public class CatchUpRunner {
                                         dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(
                                                 DOMESTIC_MARKETS),
                                 investorTrendRepository::findMaxCreatedAt,
-                                creditBalanceRepository::findMaxCreatedAt,
                                 shortSaleDomesticRepository::findMaxCreatedAt),
                         domesticDailyOhlcvScheduler::collectDaily),
+                new CatchUpUnit(
+                        "domestic-credit-balance",
+                        BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON,
+                        BatchCrons.DOMESTIC_CREDIT_BALANCE_ZONE,
+                        Freshness.INSTANT,
+                        List.of(creditBalanceRepository::findMaxCreatedAt),
+                        creditBalanceScheduler::collectCreditBalance),
                 new CatchUpUnit(
                         "overseas-daily",
                         BatchCrons.OVERSEAS_DAILY_CRON,

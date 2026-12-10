@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.aaa.collector.macro.MacroExternalScheduler;
@@ -30,6 +31,7 @@ import com.aaa.collector.stock.etf.EtfRepresentativeScheduler;
 import com.aaa.collector.stock.fundamental.FinancialRatioScheduler;
 import com.aaa.collector.stock.fundamental.InvestOpinionScheduler;
 import com.aaa.collector.stock.shortsale.overseas.ShortSaleOverseasScheduler;
+import com.aaa.collector.stock.supply.CreditBalanceScheduler;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -37,6 +39,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -65,6 +68,7 @@ class CatchUpRunnerTest {
     @Mock private MacroExternalScheduler macroExternalScheduler;
     @Mock private MarketBatchScheduler marketBatchScheduler;
     @Mock private EtfRepresentativeScheduler etfRepresentativeScheduler;
+    @Mock private CreditBalanceScheduler creditBalanceScheduler;
 
     // 리포지토리 mock
     @Mock private DailyOhlcvRepository dailyOhlcvRepository;
@@ -95,6 +99,7 @@ class CatchUpRunnerTest {
                 macroExternalScheduler,
                 marketBatchScheduler,
                 etfRepresentativeScheduler,
+                creditBalanceScheduler,
                 dailyOhlcvRepository,
                 investorTrendRepository,
                 creditBalanceRepository,
@@ -130,8 +135,8 @@ class CatchUpRunnerTest {
                 BatchCrons.DOMESTIC_DAILY_CHAIN_CRON,
                 BatchCrons.DOMESTIC_DAILY_CHAIN_ZONE,
                 Freshness.INSTANT,
-                // chain: 4개 supplier 모두 같은 값 반환
-                List.of(() -> lastLoad, () -> lastLoad, () -> lastLoad, () -> lastLoad),
+                // chain: 3개 supplier(일봉·투자자·공매도) 모두 같은 값 반환
+                List.of(() -> lastLoad, () -> lastLoad, () -> lastLoad),
                 trigger);
     }
 
@@ -249,15 +254,15 @@ class CatchUpRunnerTest {
     class Ac5ChainAnyStale {
 
         @Test
-        @DisplayName("일봉 적재됐어도 creditBalance stale이면 → shouldRun=true")
-        void whenCreditBalanceStale_thenTriggered() {
+        @DisplayName("일봉 적재됐어도 공매도 stale이면 → shouldRun=true")
+        void whenShortSaleStale_thenTriggered() {
             // Arrange: 2026-06-22(월) 19:10 KST(19:00 슬롯 + grace 300s 경과,
             // SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 domestic-daily-chain 19:00 재설계)
             Instant now = ZonedDateTime.of(2026, 6, 22, 19, 10, 0, 0, KST).toInstant();
             LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
             LocalDateTime stale = LocalDateTime.of(2026, 6, 21, 16, 0, 0);
 
-            // chain: 일봉(fresh), investorTrend(fresh), creditBalance(stale), shortSale(fresh)
+            // chain: 일봉(fresh), investorTrend(fresh), shortSale(stale)
             CatchUpUnit unit =
                     new CatchUpUnit(
                             "domestic-daily-chain",
@@ -267,8 +272,7 @@ class CatchUpRunnerTest {
                             List.of(
                                     () -> Optional.of(fresh),
                                     () -> Optional.of(fresh),
-                                    () -> Optional.of(stale), // creditBalance stale
-                                    () -> Optional.of(fresh)),
+                                    () -> Optional.of(stale)), // shortSale stale
                             domesticDailyOhlcvScheduler::collectDaily);
 
             Clock clock = Clock.fixed(now, KST);
@@ -524,7 +528,8 @@ class CatchUpRunnerTest {
             LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
 
             // 실제로 stale 체크까지 도달하는 단위만 stubbing (나머지는 same-day/grace 실패):
-            // domestic-daily-chain (19:00 KST, grace 경과): 4개 supplier
+            // domestic-daily-chain (19:00 KST, grace 경과): 3개 supplier
+            // domestic-credit-balance (19:00 KST, grace 경과): creditBalance 1개 supplier
             when(dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(any()))
                     .thenReturn(Optional.of(fresh));
             when(investorTrendRepository.findMaxCreatedAt()).thenReturn(Optional.of(fresh));
@@ -614,15 +619,17 @@ class CatchUpRunnerTest {
     class BuildRegistry {
 
         @Test
-        @DisplayName("buildRegistry()는 9개 단위를 반환한다 (TASK-C5: usdkrw-daily 추가)")
-        void buildRegistry_returns9Units() {
+        @DisplayName(
+                "buildRegistry()는 10개 단위를 반환한다 (TASK-C5 usdkrw-daily,"
+                        + " SPEC-COLLECTOR-AFTERMKT-001 domestic-credit-balance 추가)")
+        void buildRegistry_returns10Units() {
             Instant now = Instant.now();
             Clock clock = Clock.fixed(now, KST);
             CatchUpRunner runner = buildRunner(clock, defaultProperties());
 
             List<CatchUpUnit> units = runner.buildRegistry();
 
-            assertThat(units).hasSize(9);
+            assertThat(units).hasSize(10);
         }
 
         @Test
@@ -707,19 +714,82 @@ class CatchUpRunnerTest {
         }
 
         @Test
-        @DisplayName("domestic-daily-chain 단위는 4개의 lastLoad supplier를 가져야 한다")
-        void domesticDailyChainUnit_has4Suppliers() {
+        @DisplayName(
+                "domestic-daily-chain 단위는 체인 cron에 일봉·투자자·공매도 3개 supplier를 갖는다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 AC-003(4))")
+        void domesticDailyChainUnit_hasThreeSuppliersOnChainCron() {
             Clock clock = Clock.fixed(Instant.now(), KST);
             CatchUpRunner runner = buildRunner(clock, defaultProperties());
 
-            List<CatchUpUnit> units = runner.buildRegistry();
-            CatchUpUnit chainUnit =
-                    units.stream()
-                            .filter(u -> "domestic-daily-chain".equals(u.name()))
-                            .findFirst()
-                            .orElseThrow();
+            CatchUpUnit chainUnit = unitNamed(runner.buildRegistry(), "domestic-daily-chain");
 
-            assertThat(chainUnit.lastLoadSuppliers()).hasSize(4);
+            assertThat(chainUnit.cron()).isEqualTo(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
+            assertThat(chainUnit.lastLoadSuppliers()).hasSize(3);
+        }
+
+        @Test
+        @DisplayName(
+                "domestic-daily-chain 단위의 supplier는 일봉·투자자·공매도만 조회하고 신용잔고는 조회하지 않는다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 AC-003(4))")
+        void domesticDailyChainUnit_suppliersQueryChainTablesOnly() {
+            // Arrange
+            Clock clock = Clock.fixed(Instant.now(), KST);
+            CatchUpRunner runner = buildRunner(clock, defaultProperties());
+            CatchUpUnit chainUnit = unitNamed(runner.buildRegistry(), "domestic-daily-chain");
+
+            // Act — 체인 단위의 supplier를 전부 평가한다
+            chainUnit.lastLoadSuppliers().forEach(Supplier::get);
+
+            // Assert
+            verify(dailyOhlcvRepository).findMaxCreatedAtByMarketsIn(any());
+            verify(investorTrendRepository).findMaxCreatedAt();
+            verify(shortSaleDomesticRepository).findMaxCreatedAt();
+            verifyNoInteractions(creditBalanceRepository);
+        }
+
+        @Test
+        @DisplayName(
+                "domestic-credit-balance 단위는 신용잔고 cron/zone·INSTANT 최신성·supplier 1개를 갖는다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002(b), AC-003(4))")
+        void creditBalanceUnit_hasOwnCronZoneAndFreshness() {
+            Clock clock = Clock.fixed(Instant.now(), KST);
+            CatchUpRunner runner = buildRunner(clock, defaultProperties());
+
+            CatchUpUnit creditUnit = unitNamed(runner.buildRegistry(), "domestic-credit-balance");
+
+            assertThat(creditUnit.cron()).isEqualTo(BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
+            assertThat(creditUnit.zone()).isEqualTo(BatchCrons.DOMESTIC_CREDIT_BALANCE_ZONE);
+            assertThat(creditUnit.freshness()).isEqualTo(Freshness.INSTANT);
+            assertThat(creditUnit.lastLoadSuppliers()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("domestic-credit-balance 단위의 supplier는 credit_balance 최신 적재 시각을 조회한다")
+        void creditBalanceUnit_readsCreditBalanceFreshness() {
+            LocalDateTime fresh = LocalDateTime.of(2026, 6, 22, 19, 5, 0);
+            when(creditBalanceRepository.findMaxCreatedAt()).thenReturn(Optional.of(fresh));
+            CatchUpRunner runner =
+                    buildRunner(Clock.fixed(Instant.now(), KST), defaultProperties());
+            CatchUpUnit creditUnit = unitNamed(runner.buildRegistry(), "domestic-credit-balance");
+
+            assertThat(creditUnit.lastLoadSuppliers().getFirst().get()).contains(fresh);
+        }
+
+        @Test
+        @DisplayName("domestic-credit-balance 단위의 trigger는 신용잔고 스케줄러만 재실행한다(체인 미재실행)")
+        void creditBalanceUnit_triggersCreditBalanceSchedulerOnly() {
+            CatchUpRunner runner =
+                    buildRunner(Clock.fixed(Instant.now(), KST), defaultProperties());
+            CatchUpUnit creditUnit = unitNamed(runner.buildRegistry(), "domestic-credit-balance");
+
+            creditUnit.trigger().run();
+
+            verify(creditBalanceScheduler).collectCreditBalance();
+            verifyNoInteractions(domesticDailyOhlcvScheduler);
+        }
+
+        private CatchUpUnit unitNamed(List<CatchUpUnit> units, String name) {
+            return units.stream().filter(u -> name.equals(u.name())).findFirst().orElseThrow();
         }
     }
 

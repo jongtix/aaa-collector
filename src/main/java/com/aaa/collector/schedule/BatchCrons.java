@@ -24,6 +24,16 @@ public final class BatchCrons {
     /** 국내 일봉 배치 zone. */
     public static final String DOMESTIC_DAILY_CHAIN_ZONE = "Asia/Seoul";
 
+    // ─── domestic-credit-balance ─────────────────────────────────────────────
+    // @MX:NOTE: [AUTO] 신용잔고는 일봉 체인에서 떼어 낸 독립 트리거 — SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002(D-2).
+    // 신용잔고 TR은 결제 지연(T+2~3)으로 애프터마켓 영향이 없어 체인 cron이 바뀌어도 19:00에 머문다. 체인 cron과
+    // 값이 같더라도 별도 상수로 두어 체인 이동이 신용잔고를 끌고 가지 않게 한다.
+    /** 국내 신용잔고 독립 배치 cron — 평일 19:00 KST(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002). */
+    public static final String DOMESTIC_CREDIT_BALANCE_CRON = "0 0 19 * * MON-FRI";
+
+    /** 국내 신용잔고 독립 배치 zone. */
+    public static final String DOMESTIC_CREDIT_BALANCE_ZONE = "Asia/Seoul";
+
     // ─── overseas-daily ──────────────────────────────────────────────────────
     /** 미국 일봉 배치 cron — 평일 16:30 ET. */
     public static final String OVERSEAS_DAILY_CRON = "0 30 16 * * MON-FRI";

@@ -79,17 +79,19 @@ public class BatchRunRegistry {
                         BatchCrons.OVERSEAS_DAILY_CRON,
                         BatchCrons.OVERSEAS_DAILY_ZONE,
                         Duration.ofHours(5).toSeconds()),
-                // 국내 일봉 체인(19:00 KST, SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2
-                // 재설계)에 연쇄되는 3라벨 — 동일 cron/zone 공유(§3.1 비고).
+                // 국내 일봉 체인(SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2 재설계)에 연쇄되는
+                // 2라벨(투자자·공매도) — 체인 cron/zone 공유(§3.1 비고).
                 new BatchRunEntry(
                         "domestic-supply-investor",
                         BatchCrons.DOMESTIC_DAILY_CHAIN_CRON,
                         BatchCrons.DOMESTIC_DAILY_CHAIN_ZONE,
                         Duration.ofHours(4).toSeconds()),
+                // 신용잔고는 체인에서 분리된 독립 트리거 — 신용잔고 cron/zone 참조
+                // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002).
                 new BatchRunEntry(
                         "domestic-supply-credit-balance",
-                        BatchCrons.DOMESTIC_DAILY_CHAIN_CRON,
-                        BatchCrons.DOMESTIC_DAILY_CHAIN_ZONE,
+                        BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON,
+                        BatchCrons.DOMESTIC_CREDIT_BALANCE_ZONE,
                         Duration.ofHours(4).toSeconds()),
                 new BatchRunEntry(
                         "domestic-supply-short-sale",
