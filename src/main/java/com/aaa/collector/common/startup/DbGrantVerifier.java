@@ -34,11 +34,13 @@ public class DbGrantVerifier {
      * 우선순위 판정 후 기존 행을 in-place UPDATE하므로(REQ-CAL-004) Tier-2다.
      *
      * <p>{@code short_sale_domestic}은 SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001(ADR-026
-     * 2026-08-06 개정)에서 추가됐다. 두 독립적 근본원인(aaa-infra#61 분할·병합 왜곡 상시 정정, aaa-infra#133 T+0 예비치 리비전 소급
-     * 정정)의 공통 정정 파이프라인이 {@code short_sell_vol_rate}/{@code short_sell_qty}/{@code acml_vol}/{@code
-     * vol_rate_verified_at}를 평이한 {@code UPDATE ... WHERE}로 in-place 정정하므로 Tier-2다. {@code
-     * daily_ohlcv}/{@code investor_trend}는 같은 SPEC의 정정 대상이지만 재단(backbone) 테이블 blast-radius 회피 + 닫히는
-     * 구간(오퍼레이터 수동 SQL로 처리)이라는 근거로 이 SPEC에서는 Tier-2에 포함하지 않는다(ADR-026 2026-08-06 개정 참고).
+     * 2026-08-06 개정)에서 추가됐다. aaa-infra#61 분할·병합 왜곡 상시 정정(SSVC) 파이프라인이 {@code
+     * short_sell_vol_rate}/{@code acml_vol}/{@code vol_rate_verified_at}를 평이한 {@code UPDATE ...
+     * WHERE}로 in-place 정정하므로 Tier-2다. 추가 당시에는 aaa-infra#133 T+0 예비치 리비전 소급 정정 배치({@code
+     * short_sell_qty} 포함)도 같은 경로를 썼으나 그 배치는 제거됐다 (SPEC-COLLECTOR-AFTERMKT-001 D-5 — ADR-026
+     * 2026-08-06 개정 기록은 역사로 유지). {@code daily_ohlcv}/{@code investor_trend}는 같은 SPEC의 정정 대상이지만
+     * 재단(backbone) 테이블 blast-radius 회피 + 닫히는 구간(오퍼레이터 수동 SQL로 처리)이라는 근거로 이 SPEC에서는 Tier-2에 포함하지
+     * 않는다(ADR-026 2026-08-06 개정 참고).
      */
     static final Set<String> TIER2_TABLES =
             Set.of(
