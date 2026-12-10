@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -436,6 +437,28 @@ class BatchCronsTest {
     }
 
     @Nested
+    @DisplayName("신용잔고 독립 트리거 상수 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002/003, AC-001(2)(3))")
+    class CreditBalanceConstant {
+
+        @Test
+        @DisplayName("DOMESTIC_CREDIT_BALANCE_CRON은 평일 19:00 KST이고 파싱 가능하다")
+        void creditBalanceCron_is1900WeekdaysAndParses() {
+            assertEquals("0 0 19 * * MON-FRI", BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
+            assertThatNoException()
+                    .isThrownBy(
+                            () -> CronExpression.parse(BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON));
+        }
+
+        @Test
+        @DisplayName("DOMESTIC_CREDIT_BALANCE_ZONE은 Asia/Seoul이고 유효한 ZoneId다")
+        void creditBalanceZone_isSeoul() {
+            assertEquals("Asia/Seoul", BatchCrons.DOMESTIC_CREDIT_BALANCE_ZONE);
+            assertThatNoException()
+                    .isThrownBy(() -> ZoneId.of(BatchCrons.DOMESTIC_CREDIT_BALANCE_ZONE));
+        }
+    }
+
+    @Nested
     @DisplayName("T-001 스케줄러 배선 (REQ-XR-002) — @Scheduled가 리터럴이 아니라 BatchCrons 상수를 참조해야 한다")
     class SchedulerBindsConstant {
 
@@ -502,6 +525,20 @@ class BatchCronsTest {
             assertThat(content).contains("BatchCrons.WATCHLIST_SYNC_KRX_ZONE");
             assertThat(content).contains("BatchCrons.WATCHLIST_SYNC_US_CRON");
             assertThat(content).contains("BatchCrons.WATCHLIST_SYNC_US_ZONE");
+        }
+
+        @Test
+        @DisplayName(
+                "신용잔고 cron/zone 상수는 CreditBalanceScheduler·BatchRunRegistry·CatchUpRunner가 모두 참조해야 한다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-003)")
+        void creditBalanceConstant_boundByAllConsumers() {
+            for (String path :
+                    List.of(
+                            "stock/supply/CreditBalanceScheduler.java",
+                            "schedule/BatchRunRegistry.java",
+                            "schedule/catchup/CatchUpRunner.java")) {
+                assertBinds(path, "DOMESTIC_CREDIT_BALANCE_CRON", "DOMESTIC_CREDIT_BALANCE_ZONE");
+            }
         }
 
         private void assertBinds(String relativePath, String cronConst, String zoneConst) {

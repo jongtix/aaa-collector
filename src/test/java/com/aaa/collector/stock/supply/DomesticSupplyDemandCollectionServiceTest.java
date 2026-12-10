@@ -1,11 +1,13 @@
 package com.aaa.collector.stock.supply;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.aaa.collector.common.gate.MarketOpenGate;
@@ -26,7 +28,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("DomesticSupplyDemandCollectionService 단위 테스트 (통합 진입점)")
+@DisplayName("DomesticSupplyDemandCollectionService 단위 테스트 (체인용 수급 2종 + 신용잔고 단독 진입점)")
 class DomesticSupplyDemandCollectionServiceTest {
 
     private static final LocalDate TODAY = LocalDate.of(2026, 6, 13);
@@ -69,42 +71,45 @@ class DomesticSupplyDemandCollectionServiceTest {
     class HolidayGate {
 
         @Test
-        @DisplayName("비개장일이면 수급 3종 수집을 skip한다")
+        @DisplayName("비개장일이면 체인용 수급 2종 수집을 skip한다")
         void collectAll_비개장일_수급수집skip() {
             when(marketSessionGate.isOpenDay(TODAY)).thenReturn(false);
 
             service.collectAll(TODAY);
 
-            verify(investorTrendService, never())
-                    .collect(eq(TODAY), org.mockito.ArgumentMatchers.any());
-            verify(shortSaleService, never())
-                    .collect(eq(TODAY), org.mockito.ArgumentMatchers.any());
-            verify(creditBalanceService, never())
-                    .collect(eq(TODAY), org.mockito.ArgumentMatchers.any());
+            verify(investorTrendService, never()).collect(eq(TODAY), any());
+            verify(shortSaleService, never()).collect(eq(TODAY), any());
+            verifyNoInteractions(creditBalanceService);
             verify(stockRepository, never()).findAllActiveDomesticTradable();
         }
 
         @Test
-        @DisplayName("비개장일 skip 시 3종 라벨 모두 last_load를 stamp한다(정상 no-op, REQ-XR-008)")
-        void collectAll_비개장일_3종_stamp() {
+        @DisplayName("비개장일 skip 시 체인 2라벨만 last_load를 stamp하고 신용잔고 라벨은 stamp하지 않는다(REQ-XR-008)")
+        void collectAll_비개장일_체인2종만_stamp() {
             when(marketSessionGate.isOpenDay(TODAY)).thenReturn(false);
 
             service.collectAll(TODAY);
 
-            // 휴장일도 예정된 실행 슬롯이므로 3종 전부 0-집계로 stamp — 실행 신선도 룰 오발 방지
+            // 휴장일도 예정된 실행 슬롯이므로 체인 2종을 0-집계로 stamp — 신용잔고는 자체 트리거가 stamp
             verify(batchMetrics).recordCompletion("domestic-supply-investor", 0L, 0L, 0L, 0L);
             verify(batchMetrics).recordCompletion("domestic-supply-short-sale", 0L, 0L, 0L, 0L);
-            verify(batchMetrics).recordCompletion("domestic-supply-credit-balance", 0L, 0L, 0L, 0L);
+            verify(batchMetrics, never())
+                    .recordCompletion(
+                            eq("domestic-supply-credit-balance"),
+                            anyLong(),
+                            anyLong(),
+                            anyLong(),
+                            anyLong());
         }
     }
 
     @Nested
-    @DisplayName("collectAll — 고정 순서 + 활성종목 공유 (AC-1 S1-4, AC-2 S2-1)")
+    @DisplayName("collectAll — 고정 순서 + 활성종목 공유 + 신용잔고 미호출 (AC-003(1))")
     class FixedOrder {
 
         @Test
-        @DisplayName("투자자 → 공매도 → 신용잔고 순서로 호출하며 활성종목 1회 조회를 공유")
-        void callsThreeKindsInFixedOrder_sharingActiveStocks() {
+        @DisplayName("투자자 → 공매도 순서로 호출하며 활성종목 1회 조회를 공유하고 신용잔고는 호출하지 않는다")
+        void callsTwoChainKindsInFixedOrder_withoutCreditBalance() {
             // Arrange
             List<Stock> active = List.of(stockOf("005930"), stockOf("000660"));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
@@ -112,22 +117,20 @@ class DomesticSupplyDemandCollectionServiceTest {
                     .thenReturn(new SupplyDemandResult(2, 2, 0));
             when(shortSaleService.collect(TODAY, active))
                     .thenReturn(new SupplyDemandResult(2, 2, 0));
-            when(creditBalanceService.collect(TODAY, active))
-                    .thenReturn(new SupplyDemandResult(2, 2, 0));
 
             // Act
             service.collectAll(TODAY);
 
-            // Assert — 고정 순서 + 활성종목 1회 조회 공유
+            // Assert — 고정 순서 + 활성종목 1회 조회 공유 + 신용잔고 0회
             verify(stockRepository).findAllActiveDomesticTradable();
-            InOrder inOrder = inOrder(investorTrendService, shortSaleService, creditBalanceService);
+            InOrder inOrder = inOrder(investorTrendService, shortSaleService);
             inOrder.verify(investorTrendService).collect(TODAY, active);
             inOrder.verify(shortSaleService).collect(TODAY, active);
-            inOrder.verify(creditBalanceService).collect(TODAY, active);
+            verifyNoInteractions(creditBalanceService);
         }
 
         @Test
-        @DisplayName("활성종목 없음 — 3종 모두 빈 목록으로 호출(또는 미호출), 예외 없음")
+        @DisplayName("활성종목 없음 — 2종 모두 빈 목록으로 호출(또는 미호출), 예외 없음")
         void noActiveStocks_noException() {
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(List.of());
 
@@ -173,8 +176,6 @@ class DomesticSupplyDemandCollectionServiceTest {
                     .thenReturn(new SupplyDemandResult(1, 1, 0));
             when(shortSaleService.collect(TODAY, List.of(stock)))
                     .thenReturn(new SupplyDemandResult(1, 1, 0));
-            when(creditBalanceService.collect(TODAY, List.of(stock)))
-                    .thenReturn(new SupplyDemandResult(1, 1, 0));
 
             // Act & Assert
             assertThatCode(() -> service.collectAll(TODAY)).doesNotThrowAnyException();
@@ -186,47 +187,41 @@ class DomesticSupplyDemandCollectionServiceTest {
     class KindIsolation {
 
         @Test
-        @DisplayName("투자자 수집 예외 — 공매도·신용잔고는 계속 진행")
-        void investorThrows_othersStillRun() {
+        @DisplayName("투자자 수집 예외 — 공매도는 계속 진행, 예외 미전파")
+        void investorThrows_shortSaleStillRuns() {
             List<Stock> active = List.of(stockOf("005930"));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
             when(investorTrendService.collect(TODAY, active))
                     .thenThrow(new RuntimeException("투자자 수집 실패"));
             when(shortSaleService.collect(TODAY, active))
                     .thenReturn(new SupplyDemandResult(1, 1, 0));
-            when(creditBalanceService.collect(TODAY, active))
-                    .thenReturn(new SupplyDemandResult(1, 1, 0));
 
             // Act & Assert — 예외 격리, 나머지 종 계속
             assertThatCode(() -> service.collectAll(TODAY)).doesNotThrowAnyException();
             verify(shortSaleService).collect(TODAY, active);
-            verify(creditBalanceService).collect(TODAY, active);
         }
 
         @Test
-        @DisplayName("공매도 수집 예외 — 신용잔고는 계속 진행, 예외 미전파")
-        void shortSaleThrows_creditStillRuns() {
+        @DisplayName("공매도 수집 예외 — 예외 미전파")
+        void shortSaleThrows_noPropagation() {
             List<Stock> active = List.of(stockOf("005930"));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
             when(investorTrendService.collect(TODAY, active))
                     .thenReturn(new SupplyDemandResult(1, 1, 0));
             when(shortSaleService.collect(TODAY, active))
                     .thenThrow(new RuntimeException("공매도 수집 실패"));
-            when(creditBalanceService.collect(TODAY, active))
-                    .thenReturn(new SupplyDemandResult(1, 1, 0));
 
             assertThatCode(() -> service.collectAll(TODAY)).doesNotThrowAnyException();
-            verify(creditBalanceService).collect(TODAY, active);
         }
     }
 
     @Nested
-    @DisplayName("배치 계측 — 3 per-kind 라벨 (REQ-OBSV-020/021)")
+    @DisplayName("collectAll 배치 계측 — 체인 2 per-kind 라벨 (REQ-OBSV-020/021)")
     class BatchMetricsRecording {
 
         @Test
-        @DisplayName("3종 완료 시 domestic-supply-{investor,short-sale,credit-balance} 라벨로 집계 기록")
-        void recordsThreePerKindLabels() {
+        @DisplayName("2종 완료 시 domestic-supply-{investor,short-sale} 라벨로 집계 기록")
+        void recordsTwoChainPerKindLabels() {
             // Arrange
             List<Stock> active = List.of(stockOf("005930"), stockOf("000660"));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
@@ -234,16 +229,13 @@ class DomesticSupplyDemandCollectionServiceTest {
                     .thenReturn(new SupplyDemandResult(2, 2, 0));
             when(shortSaleService.collect(TODAY, active))
                     .thenReturn(new SupplyDemandResult(2, 1, 1));
-            when(creditBalanceService.collect(TODAY, active))
-                    .thenReturn(new SupplyDemandResult(2, 0, 2));
 
             // Act
             service.collectAll(TODAY);
 
-            // Assert — fail은 attempted-succeeded-skipped로 유도(투자자 0, 공매도 0, 신용 0)
+            // Assert — fail은 attempted-succeeded-skipped로 유도(투자자 0, 공매도 0)
             verify(batchMetrics).recordCompletion("domestic-supply-investor", 2, 2, 0, 0);
             verify(batchMetrics).recordCompletion("domestic-supply-short-sale", 2, 1, 0, 1);
-            verify(batchMetrics).recordCompletion("domestic-supply-credit-balance", 2, 0, 0, 2);
         }
 
         @Test
@@ -254,8 +246,6 @@ class DomesticSupplyDemandCollectionServiceTest {
             when(investorTrendService.collect(TODAY, active))
                     .thenThrow(new RuntimeException("투자자 수집 실패"));
             when(shortSaleService.collect(TODAY, active))
-                    .thenReturn(new SupplyDemandResult(1, 1, 0));
-            when(creditBalanceService.collect(TODAY, active))
                     .thenReturn(new SupplyDemandResult(1, 1, 0));
 
             service.collectAll(TODAY);
@@ -268,7 +258,72 @@ class DomesticSupplyDemandCollectionServiceTest {
                             anyLong(),
                             anyLong());
             verify(batchMetrics).recordCompletion("domestic-supply-short-sale", 1, 1, 0, 0);
-            verify(batchMetrics).recordCompletion("domestic-supply-credit-balance", 1, 1, 0, 0);
+        }
+    }
+
+    @Nested
+    @DisplayName("collectCreditBalance — 신용잔고 단독 진입점 (REQ-AMK-002, AC-003(2))")
+    class CreditBalanceStandalone {
+
+        @Test
+        @DisplayName("비개장일이면 신용잔고 수집을 skip하고 신용잔고 라벨만 0-집계로 stamp한다")
+        void collectCreditBalance_비개장일_skip_신용잔고만_stamp() {
+            when(marketSessionGate.isOpenDay(TODAY)).thenReturn(false);
+
+            service.collectCreditBalance(TODAY);
+
+            verifyNoInteractions(creditBalanceService, stockRepository);
+            verify(batchMetrics).recordCompletion("domestic-supply-credit-balance", 0L, 0L, 0L, 0L);
+            verify(batchMetrics, never())
+                    .recordCompletion(
+                            eq("domestic-supply-investor"),
+                            anyLong(),
+                            anyLong(),
+                            anyLong(),
+                            anyLong());
+            verify(batchMetrics, never())
+                    .recordCompletion(
+                            eq("domestic-supply-short-sale"),
+                            anyLong(),
+                            anyLong(),
+                            anyLong(),
+                            anyLong());
+        }
+
+        @Test
+        @DisplayName("개장일이면 활성 국내 종목으로 신용잔고만 수집하고 신용잔고 라벨로 집계를 기록한다")
+        void collectCreditBalance_개장일_신용잔고만_수집() {
+            // Arrange
+            List<Stock> active = List.of(stockOf("005930"), stockOf("000660"));
+            when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
+            when(creditBalanceService.collect(TODAY, active))
+                    .thenReturn(new SupplyDemandResult(2, 0, 2));
+
+            // Act
+            service.collectCreditBalance(TODAY);
+
+            // Assert — 체인용 2종은 호출되지 않는다
+            verify(creditBalanceService).collect(TODAY, active);
+            verifyNoInteractions(investorTrendService, shortSaleService);
+            verify(batchMetrics).recordCompletion("domestic-supply-credit-balance", 2, 0, 0, 2);
+        }
+
+        @Test
+        @DisplayName("신용잔고 수집 예외 — 예외 미전파, 집계 미기록")
+        void collectCreditBalance_예외_격리() {
+            List<Stock> active = List.of(stockOf("005930"));
+            when(stockRepository.findAllActiveDomesticTradable()).thenReturn(active);
+            when(creditBalanceService.collect(TODAY, active))
+                    .thenThrow(new RuntimeException("신용잔고 수집 실패"));
+
+            assertThatCode(() -> service.collectCreditBalance(TODAY)).doesNotThrowAnyException();
+            verify(batchMetrics, never())
+                    .recordCompletion(
+                            eq("domestic-supply-credit-balance"),
+                            anyLong(),
+                            anyLong(),
+                            anyLong(),
+                            anyLong());
         }
     }
 }

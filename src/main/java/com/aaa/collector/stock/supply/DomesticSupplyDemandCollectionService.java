@@ -12,23 +12,30 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * 국내 수급 3종 통합 진입점 (REQ-BATCH2-005).
+ * 국내 수급 수집 진입점 — 체인용 2종(투자자·공매도)과 신용잔고 단독 진입점 (REQ-BATCH2-005, SPEC-COLLECTOR-AFTERMKT-001
+ * REQ-AMK-002).
  *
- * <p>활성 관심종목을 1회 조회하여 3종이 공유하고(중복 조회 회피), 고정 순서(투자자 매매동향 → 공매도 → 신용잔고)로 종(種)별 순차 수집한다. 각 종 수집 예외를 종
- * 단위로 격리(catch·로그)하여 한 종 실패가 다음 종을 막지 않는다(REQ-BATCH2-062 가시성).
+ * <p>{@link #collectAll}은 스케줄러 인라인 체인(T8)이 일봉 수집 + {@code stream:daily:complete} 발행 후 호출한다. 활성
+ * 관심종목을 1회 조회하여 2종이 공유하고(중복 조회 회피), 고정 순서(투자자 매매동향 → 공매도)로 종(種)별 순차 수집한다.
  *
- * <p>스케줄러 인라인 체인(T8)이 일봉 수집 + {@code stream:daily:complete} 발행 후 본 진입점을 호출한다.
+ * <p>{@link #collectCreditBalance}는 신용잔고 독립 트리거({@link CreditBalanceScheduler})가 호출한다. 신용잔고는 체인에서
+ * 인라인 호출되지 않는다(D-2).
+ *
+ * <p>각 종 수집 예외를 종 단위로 격리(catch·로그)하여 한 종 실패가 다음 종을 막지 않는다(REQ-BATCH2-062 가시성).
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-// @MX:ANCHOR: [AUTO] 국내 수급 3종 통합 진입점 — 활성종목 공유·고정순서·종 단위 예외 격리
-// @MX:REASON: SPEC-COLLECTOR-BATCH-002 REQ-BATCH2-005,-010,-062 — 스케줄러 인라인 체인(T8)이 호출
+// @MX:ANCHOR: [AUTO] 국내 수급 수집 진입점 — 체인용 2종·신용잔고 단독, 활성종목 공유·고정순서·종 단위 예외 격리
+// @MX:REASON: SPEC-COLLECTOR-BATCH-002 REQ-BATCH2-005,-010,-062 — 스케줄러 인라인 체인(T8)·신용잔고 독립
+// 스케줄러·CatchUp 재실행 경로가 호출. SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002로 신용잔고 분리
 // @MX:SPEC: SPEC-COLLECTOR-BATCH-002
 public class DomesticSupplyDemandCollectionService {
 
     /** 배치 계측 라벨 접두사 — {@code kind}와 결합해 3 per-kind 라벨을 만든다 (REQ-OBSV-020/021). */
     private static final String BATCH_LABEL_PREFIX = "domestic-supply-";
+
+    private static final String KIND_CREDIT_BALANCE = "credit-balance";
 
     private final MarketOpenGate marketSessionGate;
     private final StockRepository stockRepository;
@@ -38,31 +45,53 @@ public class DomesticSupplyDemandCollectionService {
     private final BatchMetrics batchMetrics;
 
     /**
-     * 수급 3종을 고정 순서로 순차 수집한다.
+     * 체인용 수급 2종(투자자 → 공매도)을 고정 순서로 순차 수집한다. 신용잔고는 호출하지 않는다(REQ-AMK-002).
      *
      * @param today 수집 기준일
      */
     public void collectAll(LocalDate today) {
         if (!marketSessionGate.isOpenDay(today)) {
-            log.debug("[supply-demand] 비개장일 — 수급 3종 수집 skip. date={}", today);
-            // REQ-XR-008: 비개장일 skip은 예상된 no-op — 3종 라벨 전부 0-집계로 stamp해 실행 신선도 룰 오발 방지
+            log.debug("[supply-demand] 비개장일 — 체인용 수급 2종 수집 skip. date={}", today);
+            // REQ-XR-008: 비개장일 skip은 예상된 no-op — 체인 2라벨을 0-집계로 stamp해 실행 신선도 룰 오발 방지
             batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "investor", 0L, 0L, 0L, 0L);
             batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "short-sale", 0L, 0L, 0L, 0L);
-            batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "credit-balance", 0L, 0L, 0L, 0L);
             return;
         }
         // KIS 국내 수급 API는 미국 종목에 null-dated 빈 행을 반환 → 국내 시장(KOSPI/KOSDAQ/KRX)만 조회
         List<Stock> activeStocks = stockRepository.findAllActiveDomesticTradable();
         log.info(
-                "[supply-demand] 수급 3종 수집 시작 — activeStocks={}, today={}",
+                "[supply-demand] 체인용 수급 2종 수집 시작 — activeStocks={}, today={}",
                 activeStocks.size(),
                 today);
 
         runKind("investor", today, activeStocks, investorTrendService::collect);
         runKind("short-sale", today, activeStocks, shortSaleService::collect);
-        runKind("credit-balance", today, activeStocks, creditBalanceService::collect);
 
-        log.info("[supply-demand] 수급 3종 수집 종료 — today={}", today);
+        log.info("[supply-demand] 체인용 수급 2종 수집 종료 — today={}", today);
+    }
+
+    /**
+     * 신용잔고를 단독으로 수집한다 — 신용잔고 독립 트리거 진입점(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002).
+     *
+     * @param today 수집 기준일
+     */
+    public void collectCreditBalance(LocalDate today) {
+        if (!marketSessionGate.isOpenDay(today)) {
+            log.debug("[supply-demand] 비개장일 — 신용잔고 수집 skip. date={}", today);
+            // REQ-XR-008: 비개장일 skip은 예상된 no-op — 신용잔고 라벨을 0-집계로 stamp해 실행 신선도 룰 오발 방지
+            batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + KIND_CREDIT_BALANCE, 0L, 0L, 0L, 0L);
+            return;
+        }
+        // 국내 시장(KOSPI/KOSDAQ/KRX)만 조회 — collectAll과 같은 대상 집합
+        List<Stock> activeStocks = stockRepository.findAllActiveDomesticTradable();
+        log.info(
+                "[supply-demand] 신용잔고 수집 시작 — activeStocks={}, today={}",
+                activeStocks.size(),
+                today);
+
+        runKind(KIND_CREDIT_BALANCE, today, activeStocks, creditBalanceService::collect);
+
+        log.info("[supply-demand] 신용잔고 수집 종료 — today={}", today);
     }
 
     /**
