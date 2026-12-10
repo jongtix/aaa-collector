@@ -10,11 +10,13 @@ import com.aaa.collector.market.calendar.CalendarCode;
 import com.aaa.collector.market.calendar.CalendarSource;
 import com.aaa.collector.market.calendar.MarketCalendar;
 import com.aaa.collector.market.calendar.MarketCalendarRepository;
+import com.aaa.collector.schedule.BatchCrons;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Map;
@@ -469,9 +471,9 @@ class MarketSessionGateTest {
         }
 
         @Test
-        @DisplayName("세션 마감(15:30 KST) 이전이면 전날부터 역방향으로 개장일을 탐색한다")
-        void beforeClose_searchesBackwardFromYesterday() {
-            // Arrange — TRADING_HOURS_INSTANT = 2026-06-19 10:00 KST (마감 전)
+        @DisplayName("데이터 확정 시각(21:00 KST) 이전이면 전날부터 역방향으로 개장일을 탐색한다")
+        void beforeConfirmation_searchesBackwardFromYesterday() {
+            // Arrange — TRADING_HOURS_INSTANT = 2026-06-19 10:00 KST (확정 시각 전)
             Clock clock = clockAt(TRADING_HOURS_INSTANT);
             LocalDate today = LocalDate.of(2026, 6, 19);
             LocalDate d1 = today.minusDays(1);
@@ -494,10 +496,10 @@ class MarketSessionGateTest {
         }
 
         @Test
-        @DisplayName("세션 마감(15:30 KST) 이후이고 오늘이 개장일이면 오늘 날짜를 반환한다")
-        void afterClose_returnsToday() {
-            // Arrange — AFTER_HOURS_INSTANT = 2026-06-19 17:00 KST (마감 후)
-            Clock clock = clockAt(AFTER_HOURS_INSTANT);
+        @DisplayName("데이터 확정 시각(21:00 KST) 이후이고 오늘이 개장일이면 오늘 날짜를 반환한다")
+        void afterConfirmation_returnsToday() {
+            // Arrange — 2026-06-19 22:00 KST (확정 시각 후, SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-006)
+            Clock clock = clockAt(Instant.parse("2026-06-19T13:00:00Z"));
             LocalDate today = LocalDate.of(2026, 6, 19);
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
             MarketSessionGate gate =
@@ -512,6 +514,98 @@ class MarketSessionGateTest {
             Gauge gauge = registry.get(MarketSessionGate.EXPECTED_WATERMARK_NAME).gauge();
             long expected = today.atStartOfDay(KST).toEpochSecond();
             assertThat(gauge.value()).isEqualTo((double) expected);
+        }
+    }
+
+    @Nested
+    @DisplayName(
+            "expected 거래일 기준 시각 = 데이터 확정 시각 21:00 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-006, AC-006(1))")
+    class ExpectedTradeDateConfirmationCutoff {
+
+        /** 개장일 D = 2026-06-19(금), 직전 개장일 = 2026-06-18(목). */
+        private final LocalDate openDay = LocalDate.of(2026, 6, 19);
+
+        private final LocalDate priorOpenDay = LocalDate.of(2026, 6, 18);
+
+        private MarketSessionGate gateAt(LocalTime kstTime) {
+            Clock clock = Clock.fixed(openDay.atTime(kstTime).atZone(KST).toInstant(), KST);
+            MarketSessionGate gate =
+                    new MarketSessionGate(
+                            new SimpleMeterRegistry(),
+                            new KisMarketSchedule(clock),
+                            clock,
+                            stubCalendarRepository());
+            gate.updateCalendar(Map.of(openDay, Boolean.TRUE, priorOpenDay, Boolean.TRUE));
+            return gate;
+        }
+
+        @Test
+        @DisplayName("D 15:31 — 정규장 마감 후라도 확정 시각 전이므로 직전 개장일")
+        void at1531_returnsPriorOpenDay() {
+            assertThat(gateAt(LocalTime.of(15, 31)).computeExpectedTradeDate())
+                    .isEqualTo(priorOpenDay);
+        }
+
+        @Test
+        @DisplayName("D 20:59 — 확정 시각 1분 전이므로 직전 개장일")
+        void at2059_returnsPriorOpenDay() {
+            assertThat(gateAt(LocalTime.of(20, 59)).computeExpectedTradeDate())
+                    .isEqualTo(priorOpenDay);
+        }
+
+        @Test
+        @DisplayName("D 21:00 — 확정 시각 정각부터 D")
+        void at2100_returnsOpenDay() {
+            assertThat(gateAt(LocalTime.of(21, 0)).computeExpectedTradeDate()).isEqualTo(openDay);
+        }
+
+        @Test
+        @DisplayName("D 23:59 — 확정 시각 후이므로 D")
+        void at2359_returnsOpenDay() {
+            assertThat(gateAt(LocalTime.of(23, 59)).computeExpectedTradeDate()).isEqualTo(openDay);
+        }
+
+        @Test
+        @DisplayName("기준 시각은 BatchCrons의 데이터 확정 시각 상수와 같다(단일 소스, REQ-AMK-003)")
+        void cutoffFollowsDataConfirmedTimeConstant() {
+            LocalTime cutoff = BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME;
+
+            assertThat(gateAt(cutoff.minusMinutes(1)).computeExpectedTradeDate())
+                    .isEqualTo(priorOpenDay);
+            assertThat(gateAt(cutoff).computeExpectedTradeDate()).isEqualTo(openDay);
+        }
+
+        @Test
+        @DisplayName("정규장 개폐 판정(isDomesticOpen, 08:55~15:35)은 기준 시각 변경과 무관하게 그대로다")
+        void domesticOpenWindowUnchanged() {
+            assertThat(gateAt(LocalTime.of(15, 34)).isMarketOpenNow()).isTrue();
+            assertThat(gateAt(LocalTime.of(15, 35)).isMarketOpenNow()).isFalse();
+            assertThat(gateAt(LocalTime.of(20, 59)).isMarketOpenNow()).isFalse();
+        }
+
+        @Test
+        @DisplayName("공유 게이지 설명은 21:00 데이터 확정 시각 기준을 밝힌다(REQ-AMK-006(d), AC-006(5))")
+        void gaugeDescriptionStatesConfirmationTime() {
+            // Arrange
+            Clock clock = clockAt(TRADING_HOURS_INSTANT);
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            MarketSessionGate gate =
+                    new MarketSessionGate(
+                            registry,
+                            new KisMarketSchedule(clock),
+                            clock,
+                            stubCalendarRepository());
+
+            // Act
+            gate.updateCalendar(Map.of());
+
+            // Assert
+            String description =
+                    registry.get(MarketSessionGate.EXPECTED_WATERMARK_NAME)
+                            .gauge()
+                            .getId()
+                            .getDescription();
+            assertThat(description).contains("21:00").doesNotContain("세션 마감");
         }
     }
 
