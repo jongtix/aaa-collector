@@ -11,6 +11,8 @@ import static org.mockito.Mockito.when;
 import com.aaa.collector.backfill.BackfillStatus;
 import com.aaa.collector.backfill.BackfillStatusRepository;
 import com.aaa.collector.backfill.BackfillStatusType;
+import com.aaa.collector.kis.websocket.KisMarketSchedule;
+import com.aaa.collector.market.calendar.MarketCalendarRepository;
 import com.aaa.collector.observability.BackfillDensityMetrics;
 import com.aaa.collector.observability.CoverageMetrics;
 import com.aaa.collector.observability.WatermarkSeries;
@@ -20,10 +22,15 @@ import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.StockRepository;
 import com.aaa.collector.stock.enums.AssetType;
 import com.aaa.collector.stock.enums.Market;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -43,6 +50,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("CoverageRefresher — 일봉 커버리지 일1회 계산 (REQ-WM-010/011)")
 class CoverageRefresherTest {
+
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     @Mock private MarketSessionGate marketSessionGate;
     @Mock private UsMarketSessionGate usMarketSessionGate;
@@ -112,6 +121,61 @@ class CoverageRefresherTest {
 
             // Assert
             assertThat(gap).isEqualTo(Duration.ofMinutes(35));
+        }
+    }
+
+    @Nested
+    @DisplayName(
+            "KRX 커버리지 기준일 = 계산 시점의 expected 거래일 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(b), AC-007(4))")
+    class KrxCoverageReferenceDate {
+
+        /** 개장일 D = 2026-06-19(금), 직전 개장일 = 2026-06-18(목). */
+        private final LocalDate openDay = LocalDate.of(2026, 6, 19);
+
+        private final LocalDate priorOpenDay = LocalDate.of(2026, 6, 18);
+
+        /** 고정 Clock의 실제 {@link MarketSessionGate}로 조립한 refresher — 게이트 mock으로는 기준일 결정을 증명할 수 없다. */
+        private CoverageRefresher refresherWithRealGateAt(LocalTime kstTime) {
+            Clock clock = Clock.fixed(openDay.atTime(kstTime).atZone(KST).toInstant(), KST);
+            MarketSessionGate realGate =
+                    new MarketSessionGate(
+                            new SimpleMeterRegistry(),
+                            new KisMarketSchedule(clock),
+                            clock,
+                            Mockito.mock(MarketCalendarRepository.class));
+            realGate.updateCalendar(Map.of(openDay, Boolean.TRUE, priorOpenDay, Boolean.TRUE));
+            when(stockRepository.findAllActiveDomesticTradable())
+                    .thenReturn(List.of(stock(1, Market.KOSPI)));
+            return new CoverageRefresher(
+                    realGate,
+                    usMarketSessionGate,
+                    stockRepository,
+                    dailyOhlcvRepository,
+                    coverageMetrics,
+                    backfillStatusRepository,
+                    densityMetrics,
+                    transactionTemplate);
+        }
+
+        @Test
+        @DisplayName("D 20:35(체인 21:00 전) 계산 — 아직 수집하지 않은 D가 아니라 직전 개장일을 잰다")
+        void at2035_measuresPriorOpenDay() {
+            refresherWithRealGateAt(LocalTime.of(20, 35)).refreshKrxCoverage();
+
+            verify(dailyOhlcvRepository)
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(
+                            eq(priorOpenDay), anyCollection());
+            verify(dailyOhlcvRepository, never())
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(eq(openDay), anyCollection());
+        }
+
+        @Test
+        @DisplayName("D 21:35(커버리지 cron) 계산 — 적재가 끝난 D를 잰다")
+        void at2135_measuresOpenDay() {
+            refresherWithRealGateAt(LocalTime.of(21, 35)).refreshKrxCoverage();
+
+            verify(dailyOhlcvRepository)
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(eq(openDay), anyCollection());
         }
     }
 

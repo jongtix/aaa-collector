@@ -5,6 +5,7 @@ import com.aaa.collector.kis.websocket.KisMarketSchedule;
 import com.aaa.collector.market.calendar.CalendarCode;
 import com.aaa.collector.market.calendar.MarketCalendar;
 import com.aaa.collector.market.calendar.MarketCalendarRepository;
+import com.aaa.collector.schedule.BatchCrons;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -62,8 +63,16 @@ public class MarketSessionGate implements MarketOpenGate {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
-    /** KRX 정규장 세션 마감 시각 (REQ-WM-006, MA-02). */
-    private static final LocalTime KRX_SESSION_CLOSE = LocalTime.of(15, 30);
+    /**
+     * KRX 데이터 확정 시각(21:00 KST) — expected 거래일 기준 시각(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-006).
+     *
+     * <p>{@link BatchCrons#DOMESTIC_DATA_CONFIRMED_TIME}과 같은 체인 시·분 상수에서 파생한다(단일 소스, REQ-AMK-003).
+     * 그 {@code LocalTime} 필드를 직접 읽으면 {@code market → schedule} 런타임 의존이 생겨 기존 {@code schedule →
+     * market} 의존과 순환한다 (MdcArchitectureTest). 시·분은 컴파일 타임 {@code int} 상수라 바이트코드에 인라인되어 의존이 생기지 않는다.
+     */
+    private static final LocalTime KRX_DATA_CONFIRMED_TIME =
+            LocalTime.of(
+                    BatchCrons.DOMESTIC_DAILY_CHAIN_HOUR, BatchCrons.DOMESTIC_DAILY_CHAIN_MINUTE);
 
     /** expected watermark 후방 탐색 상한 — 캘린더 lookback(N=14)을 상회하는 안전 마진(MI-04). */
     private static final int MAX_LOOKBACK_DAYS = 20;
@@ -153,17 +162,20 @@ public class MarketSessionGate implements MarketOpenGate {
                                 MarketSessionGate::computeExpectedWatermarkEpoch)
                         .tags(Tags.of("market", "domestic"))
                         .description(
-                                "KRX 세션 마감이 지난 가장 최근 개장일의 KST 자정 epoch 초; 캘린더 미로드 시 게이지 자체가 absent"
-                                        + " (REQ-WM-006/008)")
+                                "KRX 데이터 확정 시각(21:00 KST)이 지난 가장 최근 개장일의 KST 자정 epoch 초; 캘린더 미로드 시"
+                                        + " 게이지 자체가 absent (REQ-WM-006/008, SPEC-COLLECTOR-AFTERMKT-001"
+                                        + " REQ-AMK-006)")
                         .register(registry);
         expectedWatermarkGaugeRef.set(gauge);
     }
 
     /**
-     * KRX expected watermark(세션 마감이 지난 가장 최근 개장일)를 KST 자정 epoch 초로 계산한다(REQ-WM-006, stateless).
+     * KRX expected watermark(데이터 확정 시각 21:00 KST가 지난 가장 최근 개장일)를 KST 자정 epoch 초로 계산한다(REQ-WM-006,
+     * stateless).
      *
-     * <p>오늘이 세션 마감(15:30 KST) 이전이면 전날부터, 이후면 오늘부터 역방향으로 개장일을 탐색한다. {@value #MAX_LOOKBACK_DAYS}일 이내
-     * 개장일을 찾지 못하면 탐색 시작일을 그대로 반환한다(방어적 상한).
+     * <p>오늘이 데이터 확정 시각({@link BatchCrons#DOMESTIC_DATA_CONFIRMED_TIME}, 21:00 KST) 이전이면 전날부터, 이후면
+     * 오늘부터 역방향으로 개장일을 탐색한다(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-006). {@value #MAX_LOOKBACK_DAYS}일
+     * 이내 개장일을 찾지 못하면 탐색 시작일을 그대로 반환한다(방어적 상한).
      *
      * <p>이 게이지는 캘린더가 로드된 이후에만 등록되므로({@link #registerExpectedWatermarkIfAbsent}) 호출 시점에 {@link
      * #computeExpectedTradeDate}가 {@code null}을 반환하는 경우는 없다.
@@ -176,7 +188,12 @@ public class MarketSessionGate implements MarketOpenGate {
     /**
      * KRX expected watermark의 기준 거래일을 계산한다(REQ-WM-006/010 — 커버리지 게이지의 분모 기준일로도 재사용).
      *
-     * @return 세션 마감이 지난 가장 최근 개장일. 캘린더 미로드(boot-unset) 상태면 {@code null}(REQ-WM-008 근사)
+     * <p>기준 시각은 정규장 마감(15:30)이 아니라 국내 일봉 체인이 적재를 시작하는 데이터 확정 시각(21:00 KST)이다 — 15:30~21:00 사이에는 당일
+     * 일봉·수급이 아직 적재되지 않았다(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-006). 정규장 개폐 판정({@link
+     * KisMarketSchedule#isDomesticOpen})은 별개라 이 기준과 무관하다.
+     *
+     * @return 데이터 확정 시각(21:00 KST)이 지난 가장 최근 개장일. 캘린더 미로드(boot-unset) 상태면 {@code null}(REQ-WM-008
+     *     근사)
      */
     public LocalDate computeExpectedTradeDate() {
         if (calendarRef.get() == null) {
@@ -184,7 +201,7 @@ public class MarketSessionGate implements MarketOpenGate {
         }
         ZonedDateTime now = ZonedDateTime.now(clock).withZoneSameInstant(KST);
         LocalDate candidate =
-                now.toLocalTime().isBefore(KRX_SESSION_CLOSE)
+                now.toLocalTime().isBefore(KRX_DATA_CONFIRMED_TIME)
                         ? now.toLocalDate().minusDays(1)
                         : now.toLocalDate();
         for (int i = 0; i < MAX_LOOKBACK_DAYS && !isOpenDay(candidate); i++) {
