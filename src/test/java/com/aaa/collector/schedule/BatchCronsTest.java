@@ -469,6 +469,31 @@ class BatchCronsTest {
     }
 
     @Nested
+    @DisplayName("실행 시각 T(R)·공유 게이지 기준 시각 상수 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002/010)")
+    class RunTimeAndSharedExpectedConstants {
+
+        @Test
+        @DisplayName("국내 일봉 실행 시각 T(R)은 07:00 KST다")
+        void runTime_is0700() {
+            assertEquals(
+                    LocalTime.of(7, 0),
+                    LocalTime.of(
+                            BatchCrons.DOMESTIC_DAILY_RUN_HOUR,
+                            BatchCrons.DOMESTIC_DAILY_RUN_MINUTE));
+        }
+
+        @Test
+        @DisplayName("공유 게이지 기준 시각은 21:00 KST다")
+        void sharedExpected_is2100() {
+            assertEquals(
+                    LocalTime.of(21, 0),
+                    LocalTime.of(
+                            BatchCrons.DOMESTIC_SHARED_EXPECTED_HOUR,
+                            BatchCrons.DOMESTIC_SHARED_EXPECTED_MINUTE));
+        }
+    }
+
+    @Nested
     @DisplayName("신용잔고 독립 트리거 상수 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002/003, AC-001(2)(3))")
     class CreditBalanceConstant {
 

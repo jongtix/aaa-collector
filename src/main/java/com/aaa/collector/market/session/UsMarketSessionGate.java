@@ -67,8 +67,10 @@ public class UsMarketSessionGate implements UsMarketOpenGate {
     /**
      * US 일봉 전용 후퇴 기대 게이지 이름 (SPEC-OBSV-WATERMARK-002 REQ-WM2-001). {@value
      * #EXPECTED_WATERMARK_NAME}과 별도 메트릭명 — 같은 이름에 라벨만 추가하면 {@code on(market) group_right} 조인의
-     * "one"측 유일성이 깨져 다른 해외 신선도 룰이 many-to-one 위반으로 회귀한다(SPEC §3.1). {@code market="overseas"} 단일
-     * 시계열만 노출(국내 variant 없음).
+     * "one"측 유일성이 깨져 다른 해외 신선도 룰이 many-to-one 위반으로 회귀한다(SPEC §3.1). 이 게이트는 {@code
+     * market="overseas"} 시계열 하나만 노출한다. 같은 메트릭의 {@code market="domestic"} 시계열은 {@link
+     * MarketSessionGate#EXPECTED_WATERMARK_DAILY_NAME}이 국내 확정 거래일 상한 C(t)로
+     * 노출한다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-009) — 시장당 시계열이 하나라 {@code on(market)} 조인 유일성은 그대로다.
      */
     public static final String EXPECTED_WATERMARK_DAILY_NAME =
             "aaa_collector_expected_watermark_daily_seconds";

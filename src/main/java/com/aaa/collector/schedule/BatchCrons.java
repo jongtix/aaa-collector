@@ -44,6 +44,29 @@ public final class BatchCrons {
     public static final LocalTime DOMESTIC_DATA_CONFIRMED_TIME =
             LocalTime.of(DOMESTIC_DAILY_CHAIN_HOUR, DOMESTIC_DAILY_CHAIN_MINUTE);
 
+    // ─── domestic-daily run time T(R) / shared expected gauge base ───────────
+    // @MX:NOTE: [AUTO] SPEC-COLLECTOR-AFTERMKT-002 M1 — 국내 일봉 실행 시각 T(R)(07:00)과 공유 게이지 기준
+    // 시각(21:00)을
+    // 체인 시·분 상수에서 떼어 냈다(REQ-AM2-002, REQ-AM2-010). 체인 cron은 대상일·저장 가드(M2)와 함께 옮겨야 안전하므로 이 커밋에서는
+    // 21:00에 둔다 — M2가 체인 시·분을 T(R)로 옮기고 이 두 상수를 하나로 합친다. 시·분은 컴파일 타임 int 상수라 market 패키지가 읽어도
+    // 의존 간선이 생기지 않는다(MdcArchitectureTest).
+    /**
+     * 국내 일봉 실행 시각 T(R)의 시(KST) — 확정 거래일 상한 C(t) 계산의 단일 소스(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002).
+     */
+    public static final int DOMESTIC_DAILY_RUN_HOUR = 7;
+
+    /** 국내 일봉 실행 시각 T(R)의 분(KST) — {@link #DOMESTIC_DAILY_RUN_HOUR}와 짝을 이룬다. */
+    public static final int DOMESTIC_DAILY_RUN_MINUTE = 0;
+
+    /**
+     * 공유 기대 게이지({@code aaa_collector_expected_watermark_seconds{market="domestic"}}) 기준 시(KST) — 체인
+     * 실행 시각과 독립이다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-010). B-8·C-1·C-3·C-4가 이 기준으로 발화 시점을 유지한다.
+     */
+    public static final int DOMESTIC_SHARED_EXPECTED_HOUR = 21;
+
+    /** 공유 기대 게이지 기준 분(KST) — {@link #DOMESTIC_SHARED_EXPECTED_HOUR}와 짝을 이룬다. */
+    public static final int DOMESTIC_SHARED_EXPECTED_MINUTE = 0;
+
     // ─── domestic-credit-balance ─────────────────────────────────────────────
     // @MX:NOTE: [AUTO] 신용잔고는 일봉 체인에서 떼어 낸 독립 트리거 — SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002(D-2).
     // 신용잔고 TR은 결제 지연(T+2~3)으로 애프터마켓 영향이 없어 체인이 21:00으로 옮겨도 19:00에 머문다. 체인 cron과

@@ -2,6 +2,8 @@ package com.aaa.collector.warmstart;
 
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -18,9 +20,11 @@ import com.aaa.collector.stock.DailyOhlcvRepository;
 import com.aaa.collector.stock.InvestorTrendRepository;
 import com.aaa.collector.stock.ShortSaleDomesticRepository;
 import com.aaa.collector.stock.ShortSaleOverseasRepository;
+import com.aaa.collector.stock.enums.Market;
 import com.aaa.collector.stock.exthours.ExtendedHoursRepository;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -86,6 +90,51 @@ class WatermarkWarmStarterTest {
             // Assert
             verify(watermarkMetrics)
                     .resync(WatermarkSeries.NEWS_DOMESTIC, publishedAt.toLocalDate());
+        }
+    }
+
+    @Nested
+    @DisplayName("AC-AM2-009b — daily-ohlcv-krx 워터마크는 업종지수(Market.KRX) 행을 세지 않는다 (REQ-AM2-009, F8)")
+    class DomesticDailyExcludesSectorIndex {
+
+        @Test
+        @DisplayName("국내 종목 최신 봉 R−1, 업종지수 최신 봉 R이면 웜스타트 후 워터마크는 R−1이다")
+        void sectorIndexRowDoesNotAdvanceDomesticWatermark() {
+            // Arrange — R 07:00 체인 실패, R 17:05 지수 수집 성공 상태를 DB MAX 쿼리로 재현
+            LocalDate runDay = LocalDate.of(2026, 12, 15);
+            LocalDate priorOpenDay = LocalDate.of(2026, 12, 14);
+            stubAllEmpty();
+            when(dailyOhlcvRepository.findMaxTradeDateByMarketsIn(
+                            List.of(Market.KOSPI, Market.KOSDAQ)))
+                    .thenReturn(Optional.of(priorOpenDay));
+            // 지수 행까지 세는 조회라면 R을 돌려준다 — 수정 후에는 호출되지 않으므로 lenient
+            lenient()
+                    .when(
+                            dailyOhlcvRepository.findMaxTradeDateByMarketsIn(
+                                    List.of(Market.KOSPI, Market.KOSDAQ, Market.KRX)))
+                    .thenReturn(Optional.of(runDay));
+
+            // Act
+            warmStarter.run(null);
+
+            // Assert
+            verify(watermarkMetrics).resync(WatermarkSeries.DAILY_OHLCV_KRX, priorOpenDay);
+        }
+
+        @Test
+        @DisplayName("국내 일봉 MAX 조회 시장 집합은 정확히 KOSPI·KOSDAQ이다")
+        void domesticMarketSetIsKospiKosdaqOnly() {
+            // Arrange
+            stubAllEmpty();
+
+            // Act
+            warmStarter.run(null);
+
+            // Assert
+            verify(dailyOhlcvRepository)
+                    .findMaxTradeDateByMarketsIn(List.of(Market.KOSPI, Market.KOSDAQ));
+            verify(dailyOhlcvRepository, never())
+                    .findMaxTradeDateByMarketsIn(List.of(Market.KOSPI, Market.KOSDAQ, Market.KRX));
         }
     }
 

@@ -566,9 +566,14 @@ class MarketSessionGateTest {
         }
 
         @Test
-        @DisplayName("기준 시각은 BatchCrons의 데이터 확정 시각 상수와 같다(단일 소스, REQ-AMK-003)")
-        void cutoffFollowsDataConfirmedTimeConstant() {
-            LocalTime cutoff = BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME;
+        @DisplayName(
+                "기준 시각은 BatchCrons의 공유 게이지 기준 시·분 상수를 따른다 — 체인 실행 시각과 분리"
+                        + "(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-010)")
+        void cutoffFollowsSharedExpectedConstant() {
+            LocalTime cutoff =
+                    LocalTime.of(
+                            BatchCrons.DOMESTIC_SHARED_EXPECTED_HOUR,
+                            BatchCrons.DOMESTIC_SHARED_EXPECTED_MINUTE);
 
             assertThat(gateAt(cutoff.minusMinutes(1)).computeExpectedTradeDate())
                     .isEqualTo(priorOpenDay);
