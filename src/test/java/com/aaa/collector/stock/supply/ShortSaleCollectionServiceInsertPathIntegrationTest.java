@@ -12,6 +12,7 @@ import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.kis.token.HealthyKeySelector;
 import com.aaa.collector.kis.token.KisAccountCredential;
 import com.aaa.collector.market.indicator.MarketIndicatorLastSuccessRepository;
+import com.aaa.collector.market.session.MarketSessionGate;
 import com.aaa.collector.observability.BackfillDensityRepository;
 import com.aaa.collector.observability.BatchLastLoadRepository;
 import com.aaa.collector.observability.CoverageRatioRepository;
@@ -23,6 +24,8 @@ import com.aaa.collector.stock.enums.AssetType;
 import com.aaa.collector.stock.enums.Market;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
@@ -79,10 +82,23 @@ class ShortSaleCollectionServiceInsertPathIntegrationTest {
     @MockitoBean private GuardedKisExecutor guardedKisExecutor;
     @MockitoBean private HealthyKeySelector healthyKeySelector;
 
+    /**
+     * 저장 가드(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005)가 읽는 확정 거래일 상한 C(t) — 테스트 DB에는 KRX 캘린더가 없어 실제
+     * 게이트로는 계산 불가라 모든 쓰기가 막힌다. 이 클래스가 검증하는 INSERT 경로의 거래일(2026-06-12·2026-01-02)을 모두 통과시키는 상한으로
+     * 고정한다.
+     */
+    @MockitoBean private MarketSessionGate marketSessionGate;
+
     @Autowired private ShortSaleCollectionService service;
     @Autowired private StockRepository stockRepository;
     @Autowired private ShortSaleDomesticRepository shortSaleDomesticRepository;
     @Autowired private KeyLeaseRegistry keyLeaseRegistry;
+
+    @BeforeEach
+    void stubConfirmedTradeDate() {
+        when(marketSessionGate.confirmedTradeDate())
+                .thenReturn(Optional.of(LocalDate.of(2026, 6, 13)));
+    }
 
     private Stock savedStock(String symbol) {
         return stockRepository.save(

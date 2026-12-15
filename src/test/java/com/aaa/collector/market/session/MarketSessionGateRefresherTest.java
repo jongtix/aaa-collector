@@ -28,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -285,6 +286,37 @@ class MarketSessionGateRefresherTest {
             assertThat(MarketSessionGateRefresher.REFRESH_CRON).isEqualTo("0 20 8 * * *");
             assertThat(scheduled.cron()).isEqualTo(MarketSessionGateRefresher.REFRESH_CRON);
             assertThat(scheduled.zone()).isEqualTo("Asia/Seoul");
+        }
+    }
+
+    @Nested
+    @DisplayName("첫 캘린더 로드 시도 종료 신호 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008)")
+    class LoadAttemptSignal {
+
+        @Test
+        @DisplayName("조회 성공 — 캘린더 갱신 뒤 시도 종료를 알린다")
+        void success_marksAttemptFinished() {
+            when(marketCalendarRepository.findByCalendarCodeAndCalDateBetween(
+                            eq(CalendarCode.KRX), any(LocalDate.class), any(LocalDate.class)))
+                    .thenReturn(List.of());
+
+            makeRefresher(Clock.fixed(REFRESH_INSTANT, KST)).refreshOnStartup();
+
+            verify(gate).updateCalendar(any());
+            verify(gate).markCalendarLoadAttemptFinished();
+        }
+
+        @Test
+        @DisplayName("조회 실패 — 캘린더는 갱신하지 않지만 시도 종료는 알린다(성공이 아니라 시도의 끝)")
+        void failure_stillMarksAttemptFinished() {
+            when(marketCalendarRepository.findByCalendarCodeAndCalDateBetween(
+                            eq(CalendarCode.KRX), any(LocalDate.class), any(LocalDate.class)))
+                    .thenThrow(new DataAccessResourceFailureException("DB down"));
+
+            makeRefresher(Clock.fixed(REFRESH_INSTANT, KST)).refreshOnStartup();
+
+            verify(gate, never()).updateCalendar(any());
+            verify(gate).markCalendarLoadAttemptFinished();
         }
     }
 }

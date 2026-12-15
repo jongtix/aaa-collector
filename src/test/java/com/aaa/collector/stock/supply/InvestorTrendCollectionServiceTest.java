@@ -1,6 +1,7 @@
 package com.aaa.collector.stock.supply;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -15,6 +16,9 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
@@ -74,7 +78,8 @@ class InvestorTrendCollectionServiceTest {
                         inserter,
                         guardedKisExecutor,
                         keyLeaseRegistry,
-                        new BackfillWindowAdvancer(LocalDate.of(1950, 1, 1), 10));
+                        new BackfillWindowAdvancer(LocalDate.of(1950, 1, 1), 10),
+                        ConfirmedWriteGuardFixtures.permissive());
     }
 
     private Stock stockOf(String symbol) {
@@ -521,6 +526,148 @@ class InvestorTrendCollectionServiceTest {
             SupplyDemandResult result = service.collect(TODAY);
 
             assertThat(result.attempted()).isEqualTo(2);
+        }
+    }
+
+    @Nested
+    @DisplayName("저장 가드 — 당일·미확정 행 폐기 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005, AC-AM2-005)")
+    class ConfirmedWriteGuard {
+
+        private static final LocalDate C = LocalDate.of(2026, 12, 14);
+
+        private static final LocalDate TODAY_KST = LocalDate.of(2026, 12, 16);
+
+        private FixedConfirmedTradeDateGate gate;
+        private InvestorTrendCollectionService guarded;
+
+        @BeforeEach
+        void setUpGuarded() {
+            gate = new FixedConfirmedTradeDateGate(C);
+            guarded =
+                    new InvestorTrendCollectionService(
+                            stockRepository,
+                            inserter,
+                            guardedKisExecutor,
+                            new KeyLeaseRegistry(healthyKeySelector),
+                            new BackfillWindowAdvancer(LocalDate.of(1950, 1, 1), 10),
+                            ConfirmedWriteGuardFixtures.of(gate, TODAY_KST.atTime(7, 0)));
+        }
+
+        private KisInvestorTrendResponse fourRows() {
+            return response(
+                    List.of(row("20261216"), row("20261215"), row("20261214"), row("20261211")));
+        }
+
+        @SuppressWarnings("unchecked")
+        private List<LocalDate> insertedDates() {
+            ArgumentCaptor<List<InvestorTrend>> captor = ArgumentCaptor.forClass(List.class);
+            verify(inserter).insertBatch(captor.capture());
+            return captor.getValue().stream().map(InvestorTrend::getTradeDate).toList();
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — 기준일을 오늘로 넘겨도 C−1·C 행만 INSERT")
+        void collect_insertsConfirmedRowsOnly() throws Exception {
+            singleStock(stockOf("005930"));
+            stubFetch(fourRows());
+
+            guarded.collect(TODAY_KST);
+
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — C(t) 계산 불가면 그 종목은 skip, INSERT 0")
+        void collect_ceilingUnavailable_skipsStock() {
+            singleStock(stockOf("005930"));
+            gate.setConfirmedTradeDate(null);
+
+            SupplyDemandResult result = guarded.collect(C);
+
+            assertThat(result.skipped()).isEqualTo(1);
+            verify(inserter, never()).insertBatch(anyList());
+        }
+
+        @Test
+        @DisplayName("백필 fetchWindow — C+1·오늘 행을 fetch DTO에서 뺀다")
+        void fetchWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            InvestorTrendFetch fetch =
+                    guarded.fetchWindow(
+                            TODAY_KST,
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession());
+
+            assertThat(fetch.rows())
+                    .extracting(InvestorTrend::getTradeDate)
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+            assertThat(fetch.oldestTradeDate()).isEqualTo(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C로 다시 걸러 C 이후 행을 INSERT하지 않는다")
+        void persistWindow_refiltersAtWriteTime() {
+            gate.setConfirmedTradeDate(LocalDate.of(2026, 12, 11));
+            Stock stock = stockOf("005930");
+            InvestorTrendFetch fetch =
+                    new InvestorTrendFetch(
+                            List.of(entity(stock, "2026-12-14"), entity(stock, "2026-12-11")),
+                            LocalDate.of(2026, 12, 11),
+                            2);
+
+            guarded.persistWindow(stock, fetch);
+
+            assertThat(insertedDates()).containsExactly(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C(t) 계산 불가면 예외로 막고 INSERT 0")
+        void persistWindow_ceilingUnavailable_throws() {
+            gate.setConfirmedTradeDate(null);
+            Stock stock = stockOf("005930");
+            InvestorTrendFetch fetch =
+                    new InvestorTrendFetch(
+                            List.of(entity(stock, "2026-12-11")), LocalDate.of(2026, 12, 11), 1);
+
+            assertThatThrownBy(() -> guarded.persistWindow(stock, fetch))
+                    .isInstanceOf(ConfirmedTradeDateUnavailableException.class);
+            verify(inserter, never()).insertBatch(anyList());
+        }
+
+        @Test
+        @DisplayName("레거시 collectWindow — 같은 가드로 C 이후 행을 저장하지 않는다")
+        void collectWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            guarded.collectWindow(
+                    stockOf("005930"),
+                    new KeyLeaseRegistry(healthyKeySelector).openSession(),
+                    TODAY_KST);
+
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+        }
+
+        private InvestorTrend entity(Stock stock, String isoDate) {
+            return InvestorTrend.builder()
+                    .stock(stock)
+                    .tradeDate(LocalDate.parse(isoDate))
+                    .foreignNetQty(1L)
+                    .institutionNetQty(1L)
+                    .individualNetQty(1L)
+                    .foreignNetValue(1L)
+                    .institutionNetValue(1L)
+                    .individualNetValue(1L)
+                    .totalVolume(1L)
+                    .totalTradingValue(1L)
+                    .build();
         }
     }
 }

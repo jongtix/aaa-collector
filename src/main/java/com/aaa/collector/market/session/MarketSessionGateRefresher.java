@@ -98,6 +98,10 @@ public class MarketSessionGateRefresher {
                     upperBound,
                     ex.getClass().getSimpleName(),
                     ex);
+        } finally {
+            // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008: 성공·실패와 무관하게 로드 시도 종료를 알린다 — 캐치업의 국내 체인
+            // 재실행이 이 신호를 기다린다(두 ApplicationReadyEvent 리스너의 순서가 정해져 있지 않다).
+            gate.markCalendarLoadAttemptFinished();
         }
     }
 

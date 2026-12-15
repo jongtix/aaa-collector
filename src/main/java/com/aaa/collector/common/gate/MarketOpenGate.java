@@ -1,5 +1,6 @@
 package com.aaa.collector.common.gate;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.Optional;
 
@@ -66,4 +67,16 @@ public interface MarketOpenGate {
     // @MX:ANCHOR: [AUTO] 국내 확정 거래일 상한 C(t) 공개 진입점 — 일일 체인·캐치업·백필 캡·anchor·커버리지가 수렴(fan_in 예상 ≥ 3)
     // @MX:REASON: SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-001 — 소비자마다 벽시계로 확정일을 정하면 미확정 봉이 굳는다
     Optional<LocalDate> confirmedTradeDate();
+
+    /**
+     * 기동 시 첫 KRX 캘린더 로드 시도가 끝날 때까지 최대 {@code timeout} 동안 기다린다(SPEC-COLLECTOR-AFTERMKT-002
+     * REQ-AM2-008).
+     *
+     * <p>"끝남"은 성공이 아니라 시도의 종료다 — 로드가 실패해도 시도가 끝나면 {@code true}를 돌려준다. 캐치업과 캘린더 로드는 둘 다 {@code
+     * ApplicationReadyEvent} 리스너라 순서가 정해져 있지 않으므로, 국내 체인 재실행은 이 대기 뒤에 C(t)를 평가한다.
+     *
+     * @param timeout 대기 상한
+     * @return 상한 안에 첫 로드 시도가 끝났으면 {@code true}, 시간을 넘겼거나 인터럽트되면 {@code false}
+     */
+    boolean awaitFirstCalendarLoadAttempt(Duration timeout);
 }

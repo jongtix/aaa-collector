@@ -48,8 +48,8 @@ class ExpectedRunGaugeBinderTest {
     @Test
     @DisplayName("게이지 값 = ExpectedFireCalculator가 산출한 직전 발화 epoch (REQ-XR-003)")
     void gaugeValueMatchesExpectedFireCalculator() {
-        // Arrange: 수요일 22:00 KST — MON-FRI 21:00 KST cron(domestic-daily-chain,
-        // SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001)의 직전 발화는 같은 날 21:00 KST 슬롯.
+        // Arrange: 수요일 22:00 KST — MON-FRI 07:00 KST cron(domestic-daily-chain,
+        // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002)의 직전 발화는 같은 날 07:00 KST 슬롯.
         Instant now = Instant.parse("2026-07-08T13:00:00Z"); // 수 22:00 KST
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         BatchRunRegistry runRegistry = defaultRunRegistry();
@@ -75,10 +75,10 @@ class ExpectedRunGaugeBinderTest {
     @Test
     @DisplayName("토요일 계산 시 직전 금요일 슬롯 값에 고정된다 (REQ-XR-005 주말 무전진)")
     void weekendPinsToFridaySlot() {
-        // Arrange: 토요일 12:00 KST. MON-FRI 21:00 KST cron(domestic-daily-chain,
-        // SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001)의 직전 발화는 금요일 21:00 KST 슬롯이어야 한다.
+        // Arrange: 토요일 12:00 KST. MON-FRI 07:00 KST cron(domestic-daily-chain,
+        // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002)의 직전 발화는 금요일 07:00 KST 슬롯이어야 한다.
         Instant saturday = Instant.parse("2026-07-11T03:00:00Z"); // 토 12:00 KST
-        Instant fridaySlot = Instant.parse("2026-07-10T12:00:00Z"); // 금 21:00 KST
+        Instant fridaySlot = Instant.parse("2026-07-09T22:00:00Z"); // 금 07:00 KST
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         ExpectedRunGaugeBinder binder =
                 new ExpectedRunGaugeBinder(
@@ -118,13 +118,13 @@ class ExpectedRunGaugeBinderTest {
         double thursdayValue = gauge.value();
 
         // Assert: 캐시되지 않고 다음 슬롯으로 재계산된다.
-        // (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001 — domestic-daily-chain 21:00 KST)
+        // (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002 — domestic-daily-chain 07:00 KST)
         assertThat(thursdayValue).isGreaterThan(wednesdayValue);
         assertThat(thursdayValue)
                 .isEqualTo(
                         (double)
-                                Instant.parse("2026-07-09T12:00:00Z")
-                                        .getEpochSecond()); // 목 21:00 KST
+                                Instant.parse("2026-07-08T22:00:00Z")
+                                        .getEpochSecond()); // 목 07:00 KST
     }
 
     @Test

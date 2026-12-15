@@ -10,12 +10,15 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
@@ -119,6 +122,12 @@ public class MarketSessionGate implements MarketOpenGate {
     private final AtomicLong lastUpdateEpoch = new AtomicLong(0L);
 
     /**
+     * 첫 캘린더 로드 시도 종료 신호(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008) — 성공·실패와 무관하게 첫 시도가 끝나면 열린다. 캐치업의
+     * 국내 체인 재실행이 이 신호를 기다린다.
+     */
+    private final CountDownLatch firstCalendarLoadAttempt = new CountDownLatch(1);
+
+    /**
      * KRX expected watermark 게이지 핸들. null = 미등록(캘린더 미로드, REQ-WM-008 진성 absent). {@link
      * #updateCalendar}에서 캘린더가 최초로 로드되면 등록된다.
      */
@@ -156,12 +165,13 @@ public class MarketSessionGate implements MarketOpenGate {
                 clock,
                 marketCalendarRepository,
                 LocalTime.of(
-                        BatchCrons.DOMESTIC_DAILY_RUN_HOUR, BatchCrons.DOMESTIC_DAILY_RUN_MINUTE));
+                        BatchCrons.DOMESTIC_DAILY_CHAIN_HOUR,
+                        BatchCrons.DOMESTIC_DAILY_CHAIN_MINUTE));
     }
 
     /**
      * 실행 시각 T(R)을 직접 받는 생성자 — 테스트가 실행 시각을 바꿔 공유 게이지와의 분리를 검증하는 데 쓴다(AC-AM2-010). 프로덕션은 {@link
-     * BatchCrons#DOMESTIC_DAILY_RUN_HOUR} 값을 넘기는 공개 생성자를 쓴다.
+     * BatchCrons#DOMESTIC_DAILY_CHAIN_HOUR} 값을 넘기는 공개 생성자를 쓴다.
      *
      * @param domesticRunTime 국내 일봉 실행 시각 T(R)(KST)
      */
@@ -202,6 +212,21 @@ public class MarketSessionGate implements MarketOpenGate {
                 "시장 세션 게이트 캘린더 갱신 완료 — dates={}, lastUpdate={}",
                 calendar.size(),
                 lastUpdateEpoch.get());
+    }
+
+    /** 캘린더 로드 시도가 끝났음을 알린다(성공·실패 무관, REQ-AM2-008). 첫 호출만 의미가 있고 이후 호출은 무해하다. */
+    public void markCalendarLoadAttemptFinished() {
+        firstCalendarLoadAttempt.countDown();
+    }
+
+    @Override
+    public boolean awaitFirstCalendarLoadAttempt(Duration timeout) {
+        try {
+            return firstCalendarLoadAttempt.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**

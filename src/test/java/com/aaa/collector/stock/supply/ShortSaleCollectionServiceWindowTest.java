@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import com.aaa.collector.backfill.BackfillStatus;
 import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
@@ -72,7 +73,8 @@ class ShortSaleCollectionServiceWindowTest {
                         new ShortSaleRowMapper(),
                         inserter,
                         guardedKisExecutor,
-                        keyLeaseRegistry);
+                        keyLeaseRegistry,
+                        ConfirmedWriteGuardFixtures.permissive());
     }
 
     private Stock stockOf(String symbol) {

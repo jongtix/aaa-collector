@@ -112,14 +112,15 @@ class BatchRunRegistryTest {
 
         @Test
         @DisplayName(
-                "국내 일봉 체인 2라벨(투자자·공매도)은 DOMESTIC_DAILY_CHAIN cron/zone을 공유한다"
-                        + " (SPEC-COLLECTOR-AFTERMKT-001 AC-003(3))")
+                "국내 일봉 체인 2라벨(투자자·공매도)은 DOMESTIC_DAILY_CHAIN cron/zone을 공유한다 — 새 체인 cron 평일 07:00"
+                        + " (SPEC-COLLECTOR-AFTERMKT-001 AC-003(3), SPEC-COLLECTOR-AFTERMKT-002 AC-AM2-008)")
         void domesticSupplyChainSharesChainConstant() {
             BatchRunRegistry registry = new BatchRunRegistry(new MockEnvironment());
 
             for (String label : List.of("domestic-supply-investor", "domestic-supply-short-sale")) {
                 BatchRunEntry e = entry(registry, label);
                 assertThat(e.cron()).as(label).isEqualTo(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
+                assertThat(e.cron()).as(label).isEqualTo("0 0 7 * * MON-FRI");
                 assertThat(e.zone()).as(label).isEqualTo(BatchCrons.DOMESTIC_DAILY_CHAIN_ZONE);
             }
         }

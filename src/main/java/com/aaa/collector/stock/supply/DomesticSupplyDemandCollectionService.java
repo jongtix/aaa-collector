@@ -47,14 +47,14 @@ public class DomesticSupplyDemandCollectionService {
     /**
      * 체인용 수급 2종(투자자 → 공매도)을 고정 순서로 순차 수집한다. 신용잔고는 호출하지 않는다(REQ-AMK-002).
      *
-     * @param today 수집 기준일
+     * <p>일일 체인은 대상일로 확정 거래일 상한 C(t)(직전 개장일)를 넘긴다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-003).
+     *
+     * @param today 수집 기준일(대상 거래일)
      */
     public void collectAll(LocalDate today) {
         if (!marketSessionGate.isOpenDay(today)) {
             log.debug("[supply-demand] 비개장일 — 체인용 수급 2종 수집 skip. date={}", today);
-            // REQ-XR-008: 비개장일 skip은 예상된 no-op — 체인 2라벨을 0-집계로 stamp해 실행 신선도 룰 오발 방지
-            batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "investor", 0L, 0L, 0L, 0L);
-            batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "short-sale", 0L, 0L, 0L, 0L);
+            recordChainNonOpenDaySkip();
             return;
         }
         // KIS 국내 수급 API는 미국 종목에 null-dated 빈 행을 반환 → 국내 시장(KOSPI/KOSDAQ/KRX)만 조회
@@ -68,6 +68,18 @@ public class DomesticSupplyDemandCollectionService {
         runKind("short-sale", today, activeStocks, shortSaleService::collect);
 
         log.info("[supply-demand] 체인용 수급 2종 수집 종료 — today={}", today);
+    }
+
+    /**
+     * 체인이 휴장일이라 수집하지 않을 때 체인 2라벨을 0-집계로 stamp한다(REQ-XR-008, SPEC-COLLECTOR-AFTERMKT-002
+     * REQ-AM2-004).
+     *
+     * <p>휴장일도 예정된 실행 슬롯이므로 실행 신선도 룰({@code CollectorBatchStaleExpectedRun})이 오발하지 않게 한다. 신용잔고 라벨은
+     * 자체 트리거가 stamp한다.
+     */
+    public void recordChainNonOpenDaySkip() {
+        batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "investor", 0L, 0L, 0L, 0L);
+        batchMetrics.recordCompletion(BATCH_LABEL_PREFIX + "short-sale", 0L, 0L, 0L, 0L);
     }
 
     /**

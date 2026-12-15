@@ -1,6 +1,7 @@
 package com.aaa.collector.stock.supply;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -10,7 +11,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.aaa.collector.backfill.BackfillStatus;
+import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
@@ -73,7 +79,8 @@ class ShortSaleCollectionServiceTest {
                         new ShortSaleRowMapper(),
                         inserter,
                         guardedKisExecutor,
-                        keyLeaseRegistry);
+                        keyLeaseRegistry,
+                        ConfirmedWriteGuardFixtures.permissive());
     }
 
     private Stock stockOf(String symbol) {
@@ -530,6 +537,151 @@ class ShortSaleCollectionServiceTest {
             assertThat(result.oldestTradeDate()).isNull();
             assertThat(result.rowCount()).isZero();
             verify(inserter, never()).insertBatch(anyList());
+        }
+    }
+
+    @Nested
+    @DisplayName("저장 가드 — 당일·미확정 행 폐기 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005, AC-AM2-005)")
+    class ConfirmedWriteGuard {
+
+        private static final LocalDate C = LocalDate.of(2026, 12, 14);
+
+        private static final LocalDate TODAY_KST = LocalDate.of(2026, 12, 16);
+
+        private FixedConfirmedTradeDateGate gate;
+        private ShortSaleCollectionService guarded;
+
+        @BeforeEach
+        void setUpGuarded() {
+            gate = new FixedConfirmedTradeDateGate(C);
+            guarded =
+                    new ShortSaleCollectionService(
+                            stockRepository,
+                            new ShortSaleRowMapper(),
+                            inserter,
+                            guardedKisExecutor,
+                            new KeyLeaseRegistry(healthyKeySelector),
+                            ConfirmedWriteGuardFixtures.of(gate, TODAY_KST.atTime(7, 0)));
+        }
+
+        private KisShortSaleResponse fourRows() {
+            return response(
+                    List.of(row("20261216"), row("20261215"), row("20261214"), row("20261211")));
+        }
+
+        @SuppressWarnings("unchecked")
+        private List<LocalDate> insertedDates() {
+            ArgumentCaptor<List<ShortSaleDomestic>> captor = ArgumentCaptor.forClass(List.class);
+            verify(inserter).insertBatch(captor.capture());
+            return captor.getValue().stream().map(ShortSaleDomestic::getTradeDate).toList();
+        }
+
+        private BackfillStatus statusAt(LocalDate anchor) {
+            return BackfillStatus.builder()
+                    .targetType("STOCK")
+                    .targetCode("005930")
+                    .dataTable("short_sale_domestic")
+                    .status(BackfillStatusType.IN_PROGRESS)
+                    .lastCollectedDate(anchor)
+                    .build();
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — 기준일을 오늘로 넘겨도 C−1·C 행만 INSERT")
+        void collect_insertsConfirmedRowsOnly() throws Exception {
+            singleStock(stockOf("005930"));
+            stubFetch(fourRows());
+
+            guarded.collect(TODAY_KST);
+
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — C(t) 계산 불가면 그 종목은 skip, INSERT 0")
+        void collect_ceilingUnavailable_skipsStock() {
+            singleStock(stockOf("005930"));
+            gate.setConfirmedTradeDate(null);
+
+            SupplyDemandResult result = guarded.collect(C);
+
+            assertThat(result.skipped()).isEqualTo(1);
+            verify(inserter, never()).insertBatch(anyList());
+        }
+
+        @Test
+        @DisplayName("백필 fetchWindow — C+1·오늘 행을 fetch DTO에서 뺀다")
+        void fetchWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            ShortSaleFetch fetch =
+                    guarded.fetchWindow(
+                            statusAt(TODAY_KST),
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession());
+
+            assertThat(fetch.rows())
+                    .extracting(ShortSaleDomestic::getTradeDate)
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+            assertThat(fetch.oldestTradeDate()).isEqualTo(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C로 다시 걸러 C 이후 행을 INSERT하지 않는다")
+        void persistWindow_refiltersAtWriteTime() throws Exception {
+            // Arrange — 조회 시점 C=12-14로 fetch한 뒤 쓰기 시점 C가 12-11로 내려간 경우
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+            ShortSaleFetch fetch =
+                    guarded.fetchWindow(
+                            statusAt(C),
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession());
+            gate.setConfirmedTradeDate(LocalDate.of(2026, 12, 11));
+
+            // Act
+            guarded.persistWindow(statusAt(C), stockOf("005930"), fetch);
+
+            // Assert
+            assertThat(insertedDates()).containsExactly(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C(t) 계산 불가면 예외로 막고 INSERT 0")
+        void persistWindow_ceilingUnavailable_throws() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+            ShortSaleFetch fetch =
+                    guarded.fetchWindow(
+                            statusAt(C),
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession());
+            gate.setConfirmedTradeDate(null);
+
+            assertThatThrownBy(() -> guarded.persistWindow(statusAt(C), stockOf("005930"), fetch))
+                    .isInstanceOf(ConfirmedTradeDateUnavailableException.class);
+            verify(inserter, never()).insertBatch(anyList());
+        }
+
+        @Test
+        @DisplayName("레거시 collectWindow — 같은 가드로 C 이후 행을 저장하지 않는다")
+        void collectWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            guarded.collectWindow(
+                    stockOf("005930"),
+                    new KeyLeaseRegistry(healthyKeySelector).openSession(),
+                    TODAY_KST.minusDays(30),
+                    TODAY_KST);
+
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
         }
     }
 }

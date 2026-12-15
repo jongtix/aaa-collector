@@ -18,12 +18,13 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 
 /**
- * 국내 장후 배치 발화 순서 고정 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-004(a), AC-004a 1~3).
+ * 국내 배치 발화 순서 고정 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-004(a), SPEC-COLLECTOR-AFTERMKT-002
+ * REQ-AM2-002/012).
  *
- * <p>신용잔고(19:00) &lt; SSVC 정정(20:00) &lt; 체인(21:00) &lt; KRX 커버리지(21:35)를 고정한다. 체인은 SSVC 완료를 기다리지
- * 않는 독립 트리거다.
+ * <p>아침: 체인(07:00) &lt; KRX 커버리지(07:35). 저녁: 신용잔고(19:00) &lt; SSVC 정정(20:00). 체인은 다음 개장일 07:00으로
+ * 옮겨져 SSVC와 같은 날 저녁에 겹치지 않으며, SSVC 완료를 기다리지 않는 독립 트리거다.
  */
-@DisplayName("국내 장후 배치 발화 순서 (SPEC-COLLECTOR-AFTERMKT-001 AC-004a)")
+@DisplayName("국내 배치 발화 순서 (SPEC-COLLECTOR-AFTERMKT-001 AC-004a, SPEC-COLLECTOR-AFTERMKT-002)")
 class ScheduleOrderingTest {
 
     /** 기준 개장일 0시 — 2026-06-22(월). 각 cron의 당일 첫 발화 시각을 구하는 기준점이다. */
@@ -56,19 +57,27 @@ class ScheduleOrderingTest {
     class FireOrder {
 
         @Test
-        @DisplayName("신용잔고 19:00 < SSVC 20:00 < 체인 21:00 < 커버리지 21:35 — 당일 발화 시각이 엄격히 증가한다")
-        void creditBalanceBeforeSsvcBeforeChainBeforeCoverage() throws NoSuchMethodException {
+        @DisplayName("체인 07:00 < 커버리지 07:35 — 아침 발화 시각이 엄격히 증가한다")
+        void chainBeforeCoverage() throws NoSuchMethodException {
             // Arrange
-            LocalTime creditBalance = firstFireOnMonday(BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
-            LocalTime ssvc = firstFireOnMonday(ssvcDefaultCron());
             LocalTime chain = firstFireOnMonday(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
             LocalTime coverage = firstFireOnMonday(krxCoverageCron());
 
             // Assert
+            assertThat(chain).isEqualTo(LocalTime.of(7, 0)).isBefore(coverage);
+            assertThat(coverage).isEqualTo(LocalTime.of(7, 35));
+        }
+
+        @Test
+        @DisplayName("신용잔고 19:00 < SSVC 20:00 — 저녁 발화 시각이 엄격히 증가한다")
+        void creditBalanceBeforeSsvc() throws NoSuchMethodException {
+            // Arrange
+            LocalTime creditBalance = firstFireOnMonday(BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
+            LocalTime ssvc = firstFireOnMonday(ssvcDefaultCron());
+
+            // Assert
             assertThat(creditBalance).isEqualTo(LocalTime.of(19, 0)).isBefore(ssvc);
-            assertThat(ssvc).isEqualTo(LocalTime.of(20, 0)).isBefore(chain);
-            assertThat(chain).isEqualTo(LocalTime.of(21, 0)).isBefore(coverage);
-            assertThat(coverage).isEqualTo(LocalTime.of(21, 35));
+            assertThat(ssvc).isEqualTo(LocalTime.of(20, 0));
         }
     }
 

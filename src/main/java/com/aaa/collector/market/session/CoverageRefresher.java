@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -46,8 +47,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class CoverageRefresher {
 
     /**
-     * KRX 커버리지 계산 시각 = 국내 일봉 체인 발화 + 35분(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(a)). 35분은 체인 소요
-     * p95 + 10분 여유를 덮는 값이다 — p95 + 10분이 35분을 넘으면 값을 바꾸기 전에 사용자에게 올린다.
+     * KRX 커버리지 계산 시각 = 국내 일봉 체인 실행 시각 T(R) + 35분(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(a),
+     * SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-012). 35분은 체인 소요 p95 + 10분 여유를 덮는 값이다 — p95 + 10분이 35분을
+     * 넘으면 값을 바꾸기 전에 사용자에게 올린다.
      */
     private static final int KRX_COVERAGE_DELAY_MINUTES = 35;
 
@@ -57,8 +59,8 @@ public class CoverageRefresher {
                     + KRX_COVERAGE_DELAY_MINUTES;
 
     /**
-     * KRX 커버리지 계산 cron — 매일 21:35 KST(체인 21:00 + 35분). 체인 시·분 상수에서 파생한 컴파일 타임 상수라 체인 cron과 함께
-     * 움직인다(REQ-AMK-003). 자정을 넘기는 시각(체인 23:25 이후)은 표현하지 못한다.
+     * KRX 커버리지 계산 cron — 매일 07:35 KST(체인 07:00 + 35분). 체인 시·분 상수에서 파생한 컴파일 타임 상수라 체인 cron과 함께
+     * 움직인다(REQ-AM2-002). 자정을 넘기는 시각(체인 23:25 이후)은 표현하지 못한다.
      */
     static final String KRX_CRON =
             "0 "
@@ -89,18 +91,23 @@ public class CoverageRefresher {
     private final BackfillDensityMetrics densityMetrics;
     private final TransactionTemplate transactionTemplate;
 
-    /** KRX 일봉 커버리지·밀도 게이지를 계산해 반영한다(REQ-WM-010, REQ-BACKFILL-154/-155). */
+    /**
+     * KRX 일봉 커버리지·밀도 게이지를 계산해 반영한다(REQ-WM-010, REQ-BACKFILL-154/-155).
+     *
+     * <p>커버리지 분모 기준일은 확정 거래일 상한 C(t)다 — 그날 07:00 체인이 적재한 거래일을 잰다(SPEC-COLLECTOR-AFTERMKT-002
+     * REQ-AM2-012). C(t)를 계산할 수 없으면 공유 게이지 기준일로 대체하지 않고 계산을 건너뛴다.
+     */
     @Scheduled(cron = KRX_CRON, zone = "Asia/Seoul")
     public void refreshKrxCoverage() {
         List<Stock> universe = stockRepository.findAllActiveDomesticTradable();
         refreshDensity(WatermarkSeries.DAILY_OHLCV_KRX, universe, false);
 
-        LocalDate expected = marketSessionGate.computeExpectedTradeDate();
-        if (expected == null) {
-            log.warn("[coverage] KRX expected watermark 미산출 — 커버리지 계산 스킵");
+        Optional<LocalDate> confirmed = marketSessionGate.confirmedTradeDate();
+        if (confirmed.isEmpty()) {
+            log.warn("[coverage] KRX 확정 거래일 상한 C(t) 계산 불가 — 커버리지 계산 스킵");
             return;
         }
-        refresh(WatermarkSeries.DAILY_OHLCV_KRX, expected, universe);
+        refresh(WatermarkSeries.DAILY_OHLCV_KRX, confirmed.get(), universe);
     }
 
     /**

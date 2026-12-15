@@ -98,9 +98,9 @@ class CoverageRefresherTest {
     class KrxCoverageCron {
 
         @Test
-        @DisplayName("KRX_CRON은 매일 21:35 KST다")
-        void krxCron_is2135() {
-            assertThat(CoverageRefresher.KRX_CRON).isEqualTo("0 35 21 * * *");
+        @DisplayName("KRX_CRON은 매일 07:35 KST다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-012, AC-AM2-012)")
+        void krxCron_is0735() {
+            assertThat(CoverageRefresher.KRX_CRON).isEqualTo("0 35 7 * * *");
         }
 
         @Test
@@ -126,24 +126,28 @@ class CoverageRefresherTest {
 
     @Nested
     @DisplayName(
-            "KRX 커버리지 기준일 = 계산 시점의 expected 거래일 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-007(b), AC-007(4))")
+            "KRX 커버리지 기준일 = 계산 시점의 확정 거래일 상한 C(t) (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-012,"
+                    + " AC-AM2-012)")
     class KrxCoverageReferenceDate {
 
-        /** 개장일 D = 2026-06-19(금), 직전 개장일 = 2026-06-18(목). */
-        private final LocalDate openDay = LocalDate.of(2026, 6, 19);
+        /** 실행일 R = 2026-06-19(금), 직전 개장일 = 06-18(목), 그 전 개장일 = 06-17(수). */
+        private final LocalDate runDay = LocalDate.of(2026, 6, 19);
 
         private final LocalDate priorOpenDay = LocalDate.of(2026, 6, 18);
 
+        private final LocalDate secondPriorOpenDay = LocalDate.of(2026, 6, 17);
+
         /** 고정 Clock의 실제 {@link MarketSessionGate}로 조립한 refresher — 게이트 mock으로는 기준일 결정을 증명할 수 없다. */
-        private CoverageRefresher refresherWithRealGateAt(LocalTime kstTime) {
-            Clock clock = Clock.fixed(openDay.atTime(kstTime).atZone(KST).toInstant(), KST);
+        private CoverageRefresher refresherWithRealGateAt(
+                LocalTime kstTime, Map<LocalDate, Boolean> calendar) {
+            Clock clock = Clock.fixed(runDay.atTime(kstTime).atZone(KST).toInstant(), KST);
             MarketSessionGate realGate =
                     new MarketSessionGate(
                             new SimpleMeterRegistry(),
                             new KisMarketSchedule(clock),
                             clock,
                             Mockito.mock(MarketCalendarRepository.class));
-            realGate.updateCalendar(Map.of(openDay, Boolean.TRUE, priorOpenDay, Boolean.TRUE));
+            realGate.updateCalendar(calendar);
             when(stockRepository.findAllActiveDomesticTradable())
                     .thenReturn(List.of(stock(1, Market.KOSPI)));
             return new CoverageRefresher(
@@ -157,25 +161,45 @@ class CoverageRefresherTest {
                     transactionTemplate);
         }
 
+        private Map<LocalDate, Boolean> threeOpenDays() {
+            return Map.of(
+                    runDay, Boolean.TRUE,
+                    priorOpenDay, Boolean.TRUE,
+                    secondPriorOpenDay, Boolean.TRUE);
+        }
+
         @Test
-        @DisplayName("D 20:35(체인 21:00 전) 계산 — 아직 수집하지 않은 D가 아니라 직전 개장일을 잰다")
-        void at2035_measuresPriorOpenDay() {
-            refresherWithRealGateAt(LocalTime.of(20, 35)).refreshKrxCoverage();
+        @DisplayName("R 07:35(커버리지 cron) 계산 — 그날 체인이 적재한 직전 개장일(C)을 잰다")
+        void at0735_measuresConfirmedTradeDate() {
+            refresherWithRealGateAt(LocalTime.of(7, 35), threeOpenDays()).refreshKrxCoverage();
 
             verify(dailyOhlcvRepository)
                     .countDistinctStockIdsByTradeDateAndStockIdIn(
                             eq(priorOpenDay), anyCollection());
             verify(dailyOhlcvRepository, never())
-                    .countDistinctStockIdsByTradeDateAndStockIdIn(eq(openDay), anyCollection());
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(eq(runDay), anyCollection());
         }
 
         @Test
-        @DisplayName("D 21:35(커버리지 cron) 계산 — 적재가 끝난 D를 잰다")
-        void at2135_measuresOpenDay() {
-            refresherWithRealGateAt(LocalTime.of(21, 35)).refreshKrxCoverage();
+        @DisplayName("R 06:59(체인 07:00 전) 계산 — 아직 수집하지 않은 직전 개장일이 아니라 그 전 개장일을 잰다")
+        void at0659_measuresPreviousConfirmedTradeDate() {
+            refresherWithRealGateAt(LocalTime.of(6, 59), threeOpenDays()).refreshKrxCoverage();
 
             verify(dailyOhlcvRepository)
-                    .countDistinctStockIdsByTradeDateAndStockIdIn(eq(openDay), anyCollection());
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(
+                            eq(secondPriorOpenDay), anyCollection());
+            verify(dailyOhlcvRepository, never())
+                    .countDistinctStockIdsByTradeDateAndStockIdIn(
+                            eq(priorOpenDay), anyCollection());
+        }
+
+        @Test
+        @DisplayName("C(t) 평가 날짜가 캘린더에 없으면 커버리지 계산을 건너뛴다(공유 게이지 기준일로 대체하지 않는다)")
+        void calendarGap_skipsCoverage() {
+            refresherWithRealGateAt(LocalTime.of(7, 35), Map.of(runDay, Boolean.TRUE))
+                    .refreshKrxCoverage();
+
+            verify(coverageMetrics, never()).setRatio(any(), any(Double.class));
         }
     }
 
@@ -184,9 +208,9 @@ class CoverageRefresherTest {
     class KrxCoverage {
 
         @Test
-        @DisplayName("expected watermark 없으면(null) 계산을 스킵한다")
+        @DisplayName("확정 거래일 상한 C(t) 계산 불가면 계산을 스킵한다")
         void skipsWhenExpectedIsNull() {
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(null);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.empty());
 
             refresher.refreshKrxCoverage();
 
@@ -202,7 +226,7 @@ class CoverageRefresherTest {
                             stock(1, Market.KOSPI),
                             stock(2, Market.KOSPI),
                             stock(3, Market.KOSDAQ));
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(expected);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.of(expected));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(universe);
             when(dailyOhlcvRepository.countDistinctStockIdsByTradeDateAndStockIdIn(
                             eq(expected), anyCollection()))
@@ -217,7 +241,7 @@ class CoverageRefresherTest {
         @DisplayName("유니버스가 비면 0.0으로 설정한다 (0 나눗셈 방지)")
         void emptyUniverse_setsZero() {
             LocalDate expected = LocalDate.of(2026, 7, 3);
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(expected);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.of(expected));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(List.of());
 
             refresher.refreshKrxCoverage();
@@ -249,7 +273,7 @@ class CoverageRefresherTest {
                             .listedDate(LocalDate.of(2015, 1, 1))
                             .build();
             List<Stock> universe = List.of(stock, etn, commodity);
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(expected);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.of(expected));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(universe);
             when(dailyOhlcvRepository.countDistinctStockIdsByTradeDateAndStockIdIn(
                             eq(expected), anyCollection()))
@@ -266,7 +290,7 @@ class CoverageRefresherTest {
                 "회귀 가드(T-003, REQ-WM2-004): KRX 경로는 usMarketSessionGate를 전혀 참조하지 않는다 — 국내 감시 불변")
         void krxPath_neverTouchesUsMarketSessionGate() {
             LocalDate expected = LocalDate.of(2026, 7, 3);
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(expected);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.of(expected));
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(List.of());
 
             refresher.refreshKrxCoverage();
@@ -343,7 +367,7 @@ class CoverageRefresherTest {
         @DisplayName("EC-5: 국내 미검증 레거시(검증 기준선 없음) — 게이지 A 모집단 제외(영구 오탐 차단)")
         void domestic_noVerifiedBaseline_excludedFromGaugeA() {
             Stock samsung = stock(1, Market.KOSPI);
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(null);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.empty());
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(List.of(samsung));
             when(dailyOhlcvRepository.findMinMaxCountByStockIds(anyCollection()))
                     .thenReturn(
@@ -454,7 +478,7 @@ class CoverageRefresherTest {
         @Test
         @DisplayName("AC-9: 유니버스가 비면 게이지 A/B 모두 0으로 설정한다")
         void emptyUniverse_setsBothGaugesZero() {
-            when(marketSessionGate.computeExpectedTradeDate()).thenReturn(null);
+            when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.empty());
             when(stockRepository.findAllActiveDomesticTradable()).thenReturn(List.of());
 
             refresher.refreshKrxCoverage();

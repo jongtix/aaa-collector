@@ -167,10 +167,10 @@ class BatchCronsTest {
 
             @Test
             @DisplayName(
-                    "DOMESTIC_DAILY_CHAIN_CRON은 평일 21:00 KST다"
-                            + " (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001, AC-001(1) — KRX 애프터마켓 종료 후)")
-            void domesticDailyChainCron_is2100Weekdays() {
-                assertEquals("0 0 21 * * MON-FRI", BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
+                    "DOMESTIC_DAILY_CHAIN_CRON은 평일 07:00 KST다"
+                            + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002 — 다음 개장일 아침, 복귀 후 값)")
+            void domesticDailyChainCron_is0700Weekdays() {
+                assertEquals("0 0 7 * * MON-FRI", BatchCrons.DOMESTIC_DAILY_CHAIN_CRON);
             }
 
             @Test
@@ -440,56 +440,49 @@ class BatchCronsTest {
     }
 
     @Nested
-    @DisplayName("데이터 확정 시각 상수 (SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-003, AC-001(4))")
-    class DataConfirmedTime {
+    @DisplayName("실행 시각 T(R)·공유 게이지 기준 시각 상수 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002/010)")
+    class RunTimeAndSharedExpectedConstants {
 
         @Test
-        @DisplayName("데이터 확정 시각은 21:00이다")
-        void dataConfirmedTime_is2100() {
-            assertEquals(LocalTime.of(21, 0), BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME);
+        @DisplayName("국내 일봉 실행 시각 T(R)은 07:00 KST다 — 체인 시·분 상수가 단일 소스")
+        void runTime_is0700() {
+            assertEquals(
+                    LocalTime.of(7, 0),
+                    LocalTime.of(
+                            BatchCrons.DOMESTIC_DAILY_CHAIN_HOUR,
+                            BatchCrons.DOMESTIC_DAILY_CHAIN_MINUTE));
         }
 
         @Test
-        @DisplayName("데이터 확정 시각의 시·분은 체인 cron의 당일 발화 시·분과 같다")
-        void dataConfirmedTime_equalsChainFireTime() {
-            // 2026-06-22(월) 0시 이후 첫 발화 — 체인 cron이 바뀌면 확정 시각도 같이 움직여야 한다
+        @DisplayName("실행 시각 T(R)의 시·분은 체인 cron의 당일 발화 시·분과 같다")
+        void runTime_equalsChainFireTime() {
+            // 2026-06-22(월) 0시 이후 첫 발화 — 체인 cron과 T(R)은 같은 상수에서 파생된다
             LocalDateTime next =
                     CronExpression.parse(BatchCrons.DOMESTIC_DAILY_CHAIN_CRON)
                             .next(LocalDateTime.of(2026, 6, 22, 0, 0));
             LocalTime chainFire = Objects.requireNonNull(next, "체인 cron 발화 없음").toLocalTime();
 
-            assertEquals(chainFire, BatchCrons.DOMESTIC_DATA_CONFIRMED_TIME);
-        }
-
-        @Test
-        @DisplayName("신용잔고 cron은 체인 이동과 무관하게 19:00에 머문다(REQ-AMK-002)")
-        void creditBalanceCron_staysAt1900() {
-            assertEquals("0 0 19 * * MON-FRI", BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
-        }
-    }
-
-    @Nested
-    @DisplayName("실행 시각 T(R)·공유 게이지 기준 시각 상수 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002/010)")
-    class RunTimeAndSharedExpectedConstants {
-
-        @Test
-        @DisplayName("국내 일봉 실행 시각 T(R)은 07:00 KST다")
-        void runTime_is0700() {
             assertEquals(
-                    LocalTime.of(7, 0),
+                    chainFire,
                     LocalTime.of(
-                            BatchCrons.DOMESTIC_DAILY_RUN_HOUR,
-                            BatchCrons.DOMESTIC_DAILY_RUN_MINUTE));
+                            BatchCrons.DOMESTIC_DAILY_CHAIN_HOUR,
+                            BatchCrons.DOMESTIC_DAILY_CHAIN_MINUTE));
         }
 
         @Test
-        @DisplayName("공유 게이지 기준 시각은 21:00 KST다")
+        @DisplayName("공유 게이지 기준 시각은 21:00 KST다 — 체인 시각과 독립")
         void sharedExpected_is2100() {
             assertEquals(
                     LocalTime.of(21, 0),
                     LocalTime.of(
                             BatchCrons.DOMESTIC_SHARED_EXPECTED_HOUR,
                             BatchCrons.DOMESTIC_SHARED_EXPECTED_MINUTE));
+        }
+
+        @Test
+        @DisplayName("신용잔고 cron은 체인 이동과 무관하게 19:00에 머문다(REQ-AMK-002)")
+        void creditBalanceCron_staysAt1900() {
+            assertEquals("0 0 19 * * MON-FRI", BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON);
         }
     }
 
