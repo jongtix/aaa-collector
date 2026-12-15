@@ -272,10 +272,11 @@ public class DomesticDailyOhlcvCollectionService {
      *
      * <p>REQ-INSERT-002: 각 행을 1회만 파싱하여 {@link ParsedOhlcvRow}로 수집한다.
      *
+     * @param path 불일치 카운터 경로 라벨 — 탐지기는 경로를 알 수 없어 호출자가 넘긴다(REQ-AM2-013)
      * @return 검증 통과 행 목록 (없으면 빈 목록)
      */
     private List<ParsedOhlcvRow> filterAndValidate(
-            Stock stock, String symbol, KisDailyOhlcvResponse response) {
+            Stock stock, String symbol, KisDailyOhlcvResponse response, String path) {
         List<ParsedOhlcvRow> validRows =
                 response.output2().stream()
                         .map(row -> parseIfValid(symbol, row))
@@ -285,7 +286,7 @@ public class DomesticDailyOhlcvCollectionService {
             return validRows;
         }
         // REQ-OHLCV2-010,-011: 불일치 탐지 위임 — ParsedOhlcvRow 재파싱 없이 전달 (REQ-INSERT-003)
-        mismatchDetector.detectAndLog(stock.getId(), symbol, validRows);
+        mismatchDetector.detectAndLog(stock.getId(), symbol, path, validRows);
         return validRows;
     }
 
@@ -296,7 +297,7 @@ public class DomesticDailyOhlcvCollectionService {
      * 사용한다 — 동일 검증·매핑·적재 경로를 공유한다(REQ-BACKFILL-002).
      *
      * @param fetchCeiling 조회 직전에 잡은 상한 C(t)
-     * @param path 저장 가드 경로 라벨
+     * @param path 저장 가드·불일치 카운터 경로 라벨
      * @return 적재한 행 목록 (없으면 빈 목록)
      */
     private List<ParsedOhlcvRow> saveValidRows(
@@ -307,7 +308,7 @@ public class DomesticDailyOhlcvCollectionService {
             String path) {
         List<ParsedOhlcvRow> validRows =
                 confirmedWriteGuard.retainConfirmed(
-                        filterAndValidate(stock, symbol, response),
+                        filterAndValidate(stock, symbol, response, path),
                         ParsedOhlcvRow::tradeDate,
                         fetchCeiling,
                         path,
@@ -352,7 +353,8 @@ public class DomesticDailyOhlcvCollectionService {
         // REQ-AM2-005: 조회 시점 상한으로 미확정 행을 fetch DTO에서 뺀다(rawRowCount·rawOldest는 원본 그대로 — 종료 판정 입력)
         List<ParsedOhlcvRow> validRows =
                 confirmedWriteGuard.retainConfirmed(
-                        filterAndValidate(stock, symbol, response),
+                        filterAndValidate(
+                                stock, symbol, response, DomesticConfirmedWriteGuard.PATH_BACKFILL),
                         ParsedOhlcvRow::tradeDate,
                         fetchCeiling,
                         DomesticConfirmedWriteGuard.PATH_BACKFILL,
