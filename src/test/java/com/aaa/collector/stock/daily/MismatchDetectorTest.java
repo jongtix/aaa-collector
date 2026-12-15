@@ -7,11 +7,14 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.stock.DailyOhlcv;
 import com.aaa.collector.stock.DailyOhlcvRepository;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.enums.AssetType;
 import com.aaa.collector.stock.enums.Market;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -29,13 +32,25 @@ import org.slf4j.LoggerFactory;
 @DisplayName("MismatchDetector 단위 테스트 (ParsedOhlcvRow 파싱 1회 불변식 — REQ-INSERT-003)")
 class MismatchDetectorTest {
 
+    private static final String PATH_CHAIN = DomesticConfirmedWriteGuard.PATH_CHAIN;
+    private static final String PATH_BACKFILL = DomesticConfirmedWriteGuard.PATH_BACKFILL;
+
     @Mock private DailyOhlcvRepository dailyOhlcvRepository;
 
+    private SimpleMeterRegistry meterRegistry;
     private MismatchDetector detector;
 
     @BeforeEach
     void setUp() {
-        detector = new MismatchDetector(dailyOhlcvRepository);
+        meterRegistry = new SimpleMeterRegistry();
+        detector = new MismatchDetector(dailyOhlcvRepository, meterRegistry);
+    }
+
+    private Counter mismatchCounter(String path) {
+        return meterRegistry
+                .find(MismatchDetector.MISMATCH_COUNTER_NAME)
+                .tag("path", path)
+                .counter();
     }
 
     private Stock stockOf(String symbol) {
@@ -108,7 +123,7 @@ class MismatchDetectorTest {
                     .thenReturn(List.of(storedRow));
 
             // Act
-            detector.detectAndLog(null, "005930", List.of(mismatchedRow));
+            detector.detectAndLog(null, "005930", PATH_CHAIN, List.of(mismatchedRow));
 
             // Assert
             List<ILoggingEvent> warnLogs =
@@ -130,7 +145,7 @@ class MismatchDetectorTest {
                     .thenReturn(List.of(storedRow));
 
             // Act
-            detector.detectAndLog(null, "005930", List.of(matchingRow));
+            detector.detectAndLog(null, "005930", PATH_CHAIN, List.of(matchingRow));
 
             // Assert
             List<ILoggingEvent> mismatchWarnLogs =
@@ -163,7 +178,7 @@ class MismatchDetectorTest {
                     .thenReturn(List.of(storedRow));
 
             // Act
-            detector.detectAndLog(null, "005930", List.of(row));
+            detector.detectAndLog(null, "005930", PATH_CHAIN, List.of(row));
 
             // Assert: scale 차이는 불일치 아님
             List<ILoggingEvent> mismatchLogs =
@@ -184,6 +199,7 @@ class MismatchDetectorTest {
             detector.detectAndLog(
                     null,
                     "005930",
+                    PATH_CHAIN,
                     List.of(parsedRow("20260605", "74000", "76000", "73000", "75000")));
 
             List<ILoggingEvent> mismatchLogs =
@@ -211,7 +227,7 @@ class MismatchDetectorTest {
                     .thenReturn(List.of(stored20260604, stored20260605));
 
             // Act
-            detector.detectAndLog(null, "005930", List.of(normalRow, mismatchedRow));
+            detector.detectAndLog(null, "005930", PATH_CHAIN, List.of(normalRow, mismatchedRow));
 
             // Assert
             List<ILoggingEvent> warnLogs =
@@ -220,6 +236,138 @@ class MismatchDetectorTest {
                             .filter(e -> e.getMessage().contains("불일치"))
                             .toList();
             assertThat(warnLogs).hasSize(1);
+        }
+    }
+
+    @Nested
+    @DisplayName("불일치 카운터 — 경로 라벨별 집계 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-013)")
+    class MismatchCounter {
+
+        private Logger detectorLogger;
+        private ListAppender<ILoggingEvent> listAppender;
+
+        @BeforeEach
+        void attachLogAppender() {
+            detectorLogger = (Logger) LoggerFactory.getLogger(MismatchDetector.class);
+            listAppender = new ListAppender<>();
+            listAppender.start();
+            detectorLogger.addAppender(listAppender);
+        }
+
+        @AfterEach
+        void detachLogAppender() {
+            detectorLogger.detachAppender(listAppender);
+            listAppender.stop();
+        }
+
+        private void stubStored(LocalDate date, DailyOhlcv... stored) {
+            when(dailyOhlcvRepository.findByStockIdAndTradeDateIn(null, List.of(date)))
+                    .thenReturn(List.of(stored));
+        }
+
+        @Test
+        @DisplayName("기동 직후 — 일일·백필 경로 카운터가 0으로 등록돼 첫 증가도 관측된다")
+        void startup_registersBothPathCountersAtZero() {
+            assertThat(mismatchCounter(PATH_CHAIN)).isNotNull();
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isZero();
+            assertThat(mismatchCounter(PATH_BACKFILL)).isNotNull();
+            assertThat(mismatchCounter(PATH_BACKFILL).count()).isZero();
+        }
+
+        @Test
+        @DisplayName("일일 경로 종가 불일치 1행 — chain 카운터만 1 오르고 WARN 로그는 유지된다")
+        void chainPath_closeMismatch_incrementsChainCounterOnly() {
+            // Arrange
+            stubStored(
+                    LocalDate.of(2026, 12, 11),
+                    storedOhlcv(stockOf("005930"), "20261211", "75000"));
+
+            // Act
+            detector.detectAndLog(
+                    null,
+                    "005930",
+                    PATH_CHAIN,
+                    List.of(parsedRow("20261211", "74000", "76000", "73000", "75100")));
+
+            // Assert
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isEqualTo(1.0);
+            assertThat(mismatchCounter(PATH_BACKFILL).count()).isZero();
+            assertThat(listAppender.list)
+                    .filteredOn(e -> e.getLevel() == Level.WARN)
+                    .filteredOn(e -> e.getMessage().contains("불일치"))
+                    .hasSize(1);
+        }
+
+        @Test
+        @DisplayName("백필 경로 종가 불일치 1행 — backfill 카운터만 1 오른다")
+        void backfillPath_closeMismatch_incrementsBackfillCounterOnly() {
+            stubStored(
+                    LocalDate.of(2026, 12, 11),
+                    storedOhlcv(stockOf("005930"), "20261211", "75000"));
+
+            detector.detectAndLog(
+                    null,
+                    "005930",
+                    PATH_BACKFILL,
+                    List.of(parsedRow("20261211", "74000", "76000", "73000", "75100")));
+
+            assertThat(mismatchCounter(PATH_BACKFILL).count()).isEqualTo(1.0);
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isZero();
+        }
+
+        @Test
+        @DisplayName("저장값과 재조회값 일치 — 카운터가 오르지 않는다")
+        void match_doesNotIncrementCounter() {
+            stubStored(
+                    LocalDate.of(2026, 12, 11),
+                    storedOhlcv(stockOf("005930"), "20261211", "75000"));
+
+            detector.detectAndLog(
+                    null,
+                    "005930",
+                    PATH_CHAIN,
+                    List.of(parsedRow("20261211", "74000", "76000", "73000", "75000")));
+
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isZero();
+        }
+
+        @Test
+        @DisplayName("저장 행 없음(신규 행) — 카운터가 오르지 않는다")
+        void noStoredRow_doesNotIncrementCounter() {
+            stubStored(LocalDate.of(2026, 12, 11));
+
+            detector.detectAndLog(
+                    null,
+                    "005930",
+                    PATH_CHAIN,
+                    List.of(parsedRow("20261211", "74000", "76000", "73000", "75100")));
+
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isZero();
+        }
+
+        @Test
+        @DisplayName("불일치 2행 — 행마다 1씩, 합계 2 오른다")
+        void twoMismatchedRows_incrementsPerRow() {
+            // Arrange
+            Stock stock = stockOf("005930");
+            List<LocalDate> dates = List.of(LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 11));
+            when(dailyOhlcvRepository.findByStockIdAndTradeDateIn(null, dates))
+                    .thenReturn(
+                            List.of(
+                                    storedOhlcv(stock, "20261210", "75000"),
+                                    storedOhlcv(stock, "20261211", "75000")));
+
+            // Act
+            detector.detectAndLog(
+                    null,
+                    "005930",
+                    PATH_CHAIN,
+                    List.of(
+                            parsedRow("20261210", "74000", "76000", "73000", "75100"),
+                            parsedRow("20261211", "74000", "76000", "73000", "75200")));
+
+            // Assert
+            assertThat(mismatchCounter(PATH_CHAIN).count()).isEqualTo(2.0);
         }
     }
 }

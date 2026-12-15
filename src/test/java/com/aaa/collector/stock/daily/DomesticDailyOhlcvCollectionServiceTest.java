@@ -18,6 +18,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.backfill.BackfillWindowResult;
 import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
 import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
@@ -728,7 +729,9 @@ class DomesticDailyOhlcvCollectionServiceTest {
 
             CollectionResult result = service.collect(LocalDate.of(2026, 6, 5));
 
-            verify(mismatchDetector, times(1)).detectAndLog(any(), eq("005930"), any());
+            verify(mismatchDetector, times(1))
+                    .detectAndLog(
+                            any(), eq("005930"), eq(DomesticConfirmedWriteGuard.PATH_CHAIN), any());
 
             // No UPDATE/DELETE — INSERT IGNORE 배치가 유일한 쓰기 경로 (AC-4); 경고 캡처 inserter 1회 호출
             verify(ohlcvInserter, times(1)).insertBatch(any(), any(), any(WatermarkSeries.class));
@@ -763,7 +766,57 @@ class DomesticDailyOhlcvCollectionServiceTest {
 
             service.collect(LocalDate.of(2026, 6, 5));
 
-            verify(mismatchDetector, never()).detectAndLog(any(), any(), any());
+            verify(mismatchDetector, never()).detectAndLog(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("REQ-AM2-013 — 백필 fetchWindow는 backfill 경로 라벨로 불일치 탐지를 위임한다")
+        void fetchWindow_delegatesWithBackfillPath() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            when(guardedKisExecutor.execute(
+                            any(LeaseSession.class),
+                            any(),
+                            anyString(),
+                            eq(KisDailyOhlcvResponse.class)))
+                    .thenReturn(stubResponse(List.of(validRow("20260101"))));
+
+            service.fetchWindow(
+                    LocalDate.of(2025, 12, 1),
+                    LocalDate.of(2026, 5, 30),
+                    stockOf("005930"),
+                    new KeyLeaseRegistry(healthyKeySelector).openSession());
+
+            verify(mismatchDetector, times(1))
+                    .detectAndLog(
+                            any(),
+                            eq("005930"),
+                            eq(DomesticConfirmedWriteGuard.PATH_BACKFILL),
+                            any());
+        }
+
+        @Test
+        @DisplayName("REQ-AM2-013 — 백필 collectWindow는 backfill 경로 라벨로 불일치 탐지를 위임한다")
+        void collectWindow_delegatesWithBackfillPath() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            when(guardedKisExecutor.execute(
+                            any(LeaseSession.class),
+                            any(),
+                            anyString(),
+                            eq(KisDailyOhlcvResponse.class)))
+                    .thenReturn(stubResponse(List.of(validRow("20260101"))));
+
+            service.collectWindow(
+                    stockOf("005930"),
+                    new KeyLeaseRegistry(healthyKeySelector).openSession(),
+                    LocalDate.of(2026, 1, 1),
+                    LocalDate.of(2026, 5, 30));
+
+            verify(mismatchDetector, times(1))
+                    .detectAndLog(
+                            any(),
+                            eq("005930"),
+                            eq(DomesticConfirmedWriteGuard.PATH_BACKFILL),
+                            any());
         }
     }
 
