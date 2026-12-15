@@ -45,8 +45,13 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class WatermarkWarmStarter implements ApplicationRunner {
 
-    private static final List<Market> DOMESTIC_MARKETS =
-            List.of(Market.KOSPI, Market.KOSDAQ, Market.KRX);
+    /**
+     * {@code daily-ohlcv-krx} 워터마크를 되맞출 국내 시장 — 종목 시장(KOSPI·KOSDAQ)만이다. 업종지수({@link Market#KRX}) 행은
+     * 평일 17:05 배치가 당일 봉을 쓰므로, 세면 07:00 체인이 실패한 날 17:05 이후 재시작에서 워터마크가 그날로 앞당겨져 B-1이 실패를 놓친다
+     * (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-009, F8). 실시간 갱신도 지수 경로는 시리즈를 넘기지 않아 이 집합과 같은 기준이다.
+     */
+    private static final List<Market> DOMESTIC_MARKETS = List.of(Market.KOSPI, Market.KOSDAQ);
+
     private static final List<Market> OVERSEAS_MARKETS =
             List.of(Market.NYSE, Market.NASDAQ, Market.AMEX, Market.US);
 
