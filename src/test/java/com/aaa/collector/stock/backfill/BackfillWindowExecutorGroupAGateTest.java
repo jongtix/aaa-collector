@@ -17,6 +17,8 @@ import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.backfill.BackfillTerminationPolicy;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.DividendScheduleCollectionService;
 import com.aaa.collector.stock.RevSplitCollectionService;
@@ -57,6 +59,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DisplayName("BackfillWindowExecutor GROUP_A daily_ohlcv 종료 확인 게이트 (SPEC-COLLECTOR-BACKFILL-010)")
 class BackfillWindowExecutorGroupAGateTest {
 
+    /** 초기 anchor로 쓰일 C(t) — 실제 어제(KST)와 겹치지 않는 고정값(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007). */
+    private static final LocalDate CONFIRMED = LocalDate.of(2026, 11, 27);
+
     @Mock private BackfillStatusRepository backfillStatusRepository;
     @Mock private DomesticDailyOhlcvCollectionService domesticOhlcvService;
     @Mock private OverseasDailyOhlcvCollectionService overseasOhlcvService;
@@ -86,9 +91,22 @@ class BackfillWindowExecutorGroupAGateTest {
         List<BackfillRouteHandler> handlers =
                 List.of(
                         new DailyOhlcvRouteHandler(
-                                domesticOhlcvService, overseasOhlcvService, windowAdvancer),
-                        new ShortSaleDomesticRouteHandler(shortSaleService),
-                        new InvestorTrendRouteHandler(investorTrendService),
+                                domesticOhlcvService,
+                                overseasOhlcvService,
+                                windowAdvancer,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
+                        new ShortSaleDomesticRouteHandler(
+                                shortSaleService,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
+                        new InvestorTrendRouteHandler(
+                                investorTrendService,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
                         new CreditBalanceRouteHandler(creditBalanceService),
                         new CorporateEventsRouteHandler(
                                 revSplitService, overseasSplitService, windowAdvancer),
@@ -601,8 +619,11 @@ class BackfillWindowExecutorGroupAGateTest {
         }
 
         @Test
-        @DisplayName("last_collected_date=null·국내 종목 → anchor 산정은 기존 동작(KST 어제) 그대로 유지")
-        void nullLastCollectedDate_domesticStock_unaffected() throws InterruptedException {
+        @DisplayName(
+                "last_collected_date=null·국내 종목 → anchor = 확정 거래일 상한 C(t)"
+                        + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007)")
+        void nullLastCollectedDate_domesticStock_anchorIsConfirmedTradeDate()
+                throws InterruptedException {
             Stock samsung =
                     Stock.builder()
                             .symbol("005930")
@@ -611,17 +632,17 @@ class BackfillWindowExecutorGroupAGateTest {
                             .active(true)
                             .build();
             BackfillStatus status = dailyOhlcvStatus("005930", null);
-            LocalDate kstYesterday = LocalDate.now().minusDays(1);
+            LocalDate confirmed = CONFIRMED;
             when(windowAdvancer.groupAFromDate()).thenReturn(FLOOR_FROM);
             DomesticDailyOhlcvFetch fetch = new DomesticDailyOhlcvFetch(List.of(), null, 0, 0);
             when(domesticOhlcvService.fetchWindow(
-                            eq(FLOOR_FROM), eq(kstYesterday), eq(samsung), eq(session)))
+                            eq(FLOOR_FROM), eq(confirmed), eq(samsung), eq(session)))
                     .thenReturn(fetch);
 
             executor.fetchWindow(status, samsung, session);
 
             verify(domesticOhlcvService, times(1))
-                    .fetchWindow(eq(FLOOR_FROM), eq(kstYesterday), eq(samsung), eq(session));
+                    .fetchWindow(eq(FLOOR_FROM), eq(confirmed), eq(samsung), eq(session));
         }
     }
 }

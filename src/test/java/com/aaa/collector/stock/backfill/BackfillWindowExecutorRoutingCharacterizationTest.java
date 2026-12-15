@@ -17,6 +17,7 @@ import com.aaa.collector.backfill.BackfillTerminationPolicy;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
 import com.aaa.collector.backfill.TerminationDecision;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.DividendBackfillFetch;
 import com.aaa.collector.stock.DividendScheduleCollectionService;
@@ -102,9 +103,14 @@ class BackfillWindowExecutorRoutingCharacterizationTest {
         List<BackfillRouteHandler> handlers =
                 List.of(
                         new DailyOhlcvRouteHandler(
-                                domesticOhlcvService, overseasOhlcvService, windowAdvancer),
-                        new ShortSaleDomesticRouteHandler(shortSaleService),
-                        new InvestorTrendRouteHandler(investorTrendService),
+                                domesticOhlcvService,
+                                overseasOhlcvService,
+                                windowAdvancer,
+                                ConfirmedWriteGuardFixtures.permissive()),
+                        new ShortSaleDomesticRouteHandler(
+                                shortSaleService, ConfirmedWriteGuardFixtures.permissive()),
+                        new InvestorTrendRouteHandler(
+                                investorTrendService, ConfirmedWriteGuardFixtures.permissive()),
                         new CreditBalanceRouteHandler(creditBalanceService),
                         new CorporateEventsRouteHandler(
                                 revSplitService, overseasSplitService, windowAdvancer),

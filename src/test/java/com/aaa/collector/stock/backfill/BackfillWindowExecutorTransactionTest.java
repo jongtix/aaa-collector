@@ -15,6 +15,7 @@ import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.backfill.BackfillWindowResult;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.kis.token.KisTokenIssueException;
+import com.aaa.collector.market.session.MarketSessionGate;
 import com.aaa.collector.stock.DividendBackfillFetch;
 import com.aaa.collector.stock.DividendScheduleCollectionService;
 import com.aaa.collector.stock.RevSplitBackfillFetch;
@@ -33,6 +34,7 @@ import com.aaa.collector.support.RootFixtureCleaner;
 import com.aaa.collector.support.WarmStartRedisMockSupport;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -77,6 +79,16 @@ class BackfillWindowExecutorTransactionTest extends WarmStartRedisMockSupport {
     @MockitoBean private RevSplitCollectionService revSplitService;
     @MockitoBean private DividendScheduleCollectionService dividendService;
 
+    /**
+     * 확정 거래일 상한 C(t) 공급 — 테스트 DB에는 KRX 캘린더가 없어 실제 게이트로는 계산 불가라 국내 세 테이블의 초기 anchor를 정하지 못한다
+     * (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007). 고정값을 돌려주게 해 트랜잭션 경계 검증에 집중한다.
+     */
+    @MockitoBean private MarketSessionGate marketSessionGate;
+
+    /** 테스트용 C(t) — 오늘(KST)보다 사흘 이른 날. */
+    private final LocalDate confirmedTradeDate =
+            LocalDate.now(ZoneId.of("Asia/Seoul")).minusDays(3);
+
     @Autowired private BackfillWindowExecutor windowExecutor;
     // SpyBean: 실제 구현 유지, advance() spy 기반 예외 주입 가능 (AC-4.2 롤백 테스트)
     @MockitoSpyBean private BackfillStatusRepository backfillStatusRepository;
@@ -94,6 +106,8 @@ class BackfillWindowExecutorTransactionTest extends WarmStartRedisMockSupport {
                         .assetType(AssetType.STOCK)
                         .active(true)
                         .build();
+
+        when(marketSessionGate.confirmedTradeDate()).thenReturn(Optional.of(confirmedTradeDate));
 
         // root 커넥션으로 정리(M2-T3)
         RootFixtureCleaner.deleteAllBackfillStatus(MYSQL.getJdbcUrl());
@@ -418,11 +432,14 @@ class BackfillWindowExecutorTransactionTest extends WarmStartRedisMockSupport {
     class ResolveAnchor {
 
         @Test
-        @DisplayName("AC-1.1 last_collected_date=null → anchor = 어제(LocalDate.now().minusDays(1))")
-        void resolveAnchor_nullLastCollectedDate_usesYesterday() throws InterruptedException {
+        @DisplayName(
+                "AC-1.1 last_collected_date=null → anchor = 확정 거래일 상한 C(t)"
+                        + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007)")
+        void resolveAnchor_nullLastCollectedDate_usesConfirmedTradeDate()
+                throws InterruptedException {
             // Arrange
             BackfillStatus status = seedPending("005930", "investor_trend");
-            LocalDate yesterday = LocalDate.now().minusDays(1);
+            LocalDate yesterday = confirmedTradeDate;
             when(investorTrendService.fetchWindow(any(), any(), any()))
                     .thenReturn(new InvestorTrendFetch(List.of(), yesterday.minusDays(30), 30));
             when(investorTrendService.persistWindow(any(), any()))
@@ -431,7 +448,7 @@ class BackfillWindowExecutorTransactionTest extends WarmStartRedisMockSupport {
             // Act
             windowExecutor.executeWindow(status, domesticStock, session);
 
-            // Assert — investorTrendService.fetchWindow이 어제 날짜 anchor로 호출됐는지 확인
+            // Assert — investorTrendService.fetchWindow이 C(t) anchor로 호출됐는지 확인
             verify(investorTrendService).fetchWindow(eq(yesterday), any(), any());
         }
 

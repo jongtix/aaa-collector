@@ -2,8 +2,10 @@ package com.aaa.collector.stock.backfill;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -12,7 +14,13 @@ import com.aaa.collector.backfill.BackfillStatusRepository;
 import com.aaa.collector.backfill.BackfillStatusType;
 import com.aaa.collector.backfill.CoveredCalendarDomain;
 import com.aaa.collector.backfill.CoveredRangeService;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
+import com.aaa.collector.common.gate.MarketOpenGate;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
+import com.aaa.collector.kis.websocket.KisMarketSchedule;
+import com.aaa.collector.market.calendar.MarketCalendarRepository;
+import com.aaa.collector.market.session.MarketSessionGate;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.daily.DomesticDailyOhlcvCollectionService;
 import com.aaa.collector.stock.daily.OverseasDailyOhlcvCollectionService;
@@ -21,12 +29,17 @@ import com.aaa.collector.stock.enums.Market;
 import com.aaa.collector.stock.supply.CreditBalanceCollectionService;
 import com.aaa.collector.stock.supply.InvestorTrendCollectionService;
 import com.aaa.collector.stock.supply.ShortSaleCollectionService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -42,13 +55,19 @@ import org.mockito.quality.Strictness;
  *
  * <p>매일 02:00 KST 백필 크론 발화 시점에는 미국(NYSE/NASDAQ/AMEX) 장이 아직 전일(ET) 거래 중이라, KST 벽시계 {@code today}를
  * 그대로 상한으로 주입하면 KIS가 미확정(장중) 부분바를 반환하고 {@code INSERT IGNORE}로 영구 저장되어 확정바 업데이트가 영구 차단된다. 이 테스트는
- * 진입점({@link StockCoveredGapWalkRunner#resolveCap(Stock)})에서 해외 종목은 ET 전일, 국내 종목은 KST 당일을 상한으로 산출함을
- * 검증한다.
+ * 진입점({@link StockCoveredGapWalkRunner#resolveCap(Stock, String)})에서 해외 종목은 ET 전일, 국내 {@code
+ * credit_balance}는 KST 당일, 국내 {@code daily_ohlcv}·{@code investor_trend}·{@code
+ * short_sale_domestic}은 확정 거래일 상한 C(t)를 상한으로 산출함을 검증한다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007).
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 @DisplayName("StockCoveredGapWalkRunner — 해외/국내 상한 캡 (aaa-infra#112)")
 class StockCoveredGapWalkRunnerTest {
+
+    /**
+     * 기존 테스트 시각(2026-07-21 02:00 KST, 화)의 실제 C(t) — 화 02:00은 월 07:00 실행 전이라 R*=월 07-20, C=금 07-17.
+     */
+    private static final LocalDate CONFIRMED = LocalDate.of(2026, 7, 17);
 
     @Mock private BackfillStatusRepository backfillStatusRepository;
     @Mock private CoveredRangeService coveredRangeService;
@@ -66,6 +85,10 @@ class StockCoveredGapWalkRunnerTest {
     }
 
     private StockCoveredGapWalkRunner runner(Clock clock) {
+        return runner(clock, new FixedConfirmedTradeDateGate(CONFIRMED));
+    }
+
+    private StockCoveredGapWalkRunner runner(Clock clock, MarketOpenGate gate) {
         return new StockCoveredGapWalkRunner(
                 backfillStatusRepository,
                 coveredRangeService,
@@ -74,7 +97,8 @@ class StockCoveredGapWalkRunnerTest {
                 investorTrendService,
                 creditBalanceService,
                 shortSaleService,
-                clock);
+                clock,
+                new DomesticConfirmedWriteGuard(gate, clock, new SimpleMeterRegistry()));
     }
 
     private Stock buildStock(String symbol, Market market) {
@@ -109,18 +133,19 @@ class StockCoveredGapWalkRunnerTest {
         void overseas_capIsEtYesterday() {
             Stock stock = buildStock("AAPL", Market.NASDAQ);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "daily_ohlcv");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 19));
             assertThat(cap).isNotEqualTo(LocalDate.of(2026, 7, 20));
         }
 
         @Test
-        @DisplayName("국내 종목 — KST 당일(2026-07-21) 상한, 기존 KST 벽시계 동작 회귀 없음")
+        @DisplayName(
+                "국내 credit_balance — KST 당일(2026-07-21) 상한, 기존 KST 벽시계 동작 회귀 없음(REQ-AM2-007 무변경)")
         void domestic_capIsKstToday() {
             Stock stock = buildStock("005930", Market.KOSPI);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 21));
         }
@@ -139,18 +164,18 @@ class StockCoveredGapWalkRunnerTest {
         void overseas_capIsEtYesterday() {
             Stock stock = buildStock("AAPL", Market.NYSE);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "daily_ohlcv");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 1, 18));
             assertThat(cap).isNotEqualTo(LocalDate.of(2026, 1, 19));
         }
 
         @Test
-        @DisplayName("국내 종목 — KST 당일(2026-01-20) 상한")
+        @DisplayName("국내 credit_balance — KST 당일(2026-01-20) 상한(REQ-AM2-007 무변경)")
         void domestic_capIsKstToday() {
             Stock stock = buildStock("005930", Market.KOSDAQ);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 1, 20));
         }
@@ -160,7 +185,7 @@ class StockCoveredGapWalkRunnerTest {
         void amex_treatedAsOverseas() {
             Stock stock = buildStock("SPY", Market.AMEX);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "daily_ohlcv");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 1, 18));
         }
@@ -198,19 +223,17 @@ class StockCoveredGapWalkRunnerTest {
                     .walkGapForward(
                             any(),
                             any(),
-                            org.mockito.ArgumentMatchers.eq(LocalDate.of(2026, 7, 19)),
-                            org.mockito.ArgumentMatchers.eq(CoveredCalendarDomain.OVERSEAS));
+                            eq(LocalDate.of(2026, 7, 19)),
+                            eq(CoveredCalendarDomain.OVERSEAS));
             verify(coveredRangeService, never())
-                    .walkGapForward(
-                            any(),
-                            any(),
-                            org.mockito.ArgumentMatchers.eq(LocalDate.of(2026, 7, 20)),
-                            any());
+                    .walkGapForward(any(), any(), eq(LocalDate.of(2026, 7, 20)), any());
         }
 
         @Test
-        @DisplayName("국내 종목 statuses만 있을 때 walkGapForward에 KST 당일 상한이 전달된다")
-        void domesticOnly_walkGapForwardReceivesKstToday() {
+        @DisplayName(
+                "국내 종목 daily_ohlcv statuses만 있을 때 walkGapForward에 확정 거래일 상한 C(t)가 전달된다"
+                        + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007)")
+        void domesticOnly_walkGapForwardReceivesConfirmedTradeDate() {
             Stock stock = buildStock("005930", Market.KOSPI);
             BackfillStatus status = buildStatus("005930", "daily_ohlcv");
             when(backfillStatusRepository.findByTargetTypeAndDataTableOrderById(
@@ -230,10 +253,7 @@ class StockCoveredGapWalkRunnerTest {
 
             verify(coveredRangeService)
                     .walkGapForward(
-                            any(),
-                            any(),
-                            org.mockito.ArgumentMatchers.eq(LocalDate.of(2026, 7, 21)),
-                            org.mockito.ArgumentMatchers.eq(CoveredCalendarDomain.DOMESTIC));
+                            any(), any(), eq(CONFIRMED), eq(CoveredCalendarDomain.DOMESTIC));
         }
 
         @Test
@@ -258,10 +278,7 @@ class StockCoveredGapWalkRunnerTest {
 
             verify(coveredRangeService)
                     .walkGapForward(
-                            any(),
-                            any(),
-                            any(LocalDate.class),
-                            org.mockito.ArgumentMatchers.eq(CoveredCalendarDomain.OVERSEAS));
+                            any(), any(), any(LocalDate.class), eq(CoveredCalendarDomain.OVERSEAS));
         }
     }
 
@@ -282,7 +299,7 @@ class StockCoveredGapWalkRunnerTest {
         void domestic_delistedBeforeToday_capClampedToDelistedAt() {
             Stock stock = buildDelistedStock("010620", Market.KOSPI, LocalDate.of(2025, 12, 15));
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2025, 12, 15));
         }
@@ -292,7 +309,7 @@ class StockCoveredGapWalkRunnerTest {
         void domestic_delistedAtNull_keepsExistingCap() {
             Stock stock = buildStock("005930", Market.KOSPI);
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 21));
         }
@@ -302,7 +319,7 @@ class StockCoveredGapWalkRunnerTest {
         void domestic_delistedAtEqualsToday_noClampApplied() {
             Stock stock = buildDelistedStock("010620", Market.KOSPI, LocalDate.of(2026, 7, 21));
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 21));
         }
@@ -312,7 +329,7 @@ class StockCoveredGapWalkRunnerTest {
         void domestic_delistedAtInFuture_noClampApplied() {
             Stock stock = buildDelistedStock("010620", Market.KOSPI, LocalDate.of(2026, 8, 1));
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "credit_balance");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 21));
         }
@@ -322,7 +339,7 @@ class StockCoveredGapWalkRunnerTest {
         void overseas_delistedBeforeEtYesterday_capClampedToDelistedAt() {
             Stock stock = buildDelistedStock("AAPL", Market.NASDAQ, LocalDate.of(2025, 12, 15));
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "daily_ohlcv");
 
             assertThat(cap).isEqualTo(LocalDate.of(2025, 12, 15));
         }
@@ -332,7 +349,7 @@ class StockCoveredGapWalkRunnerTest {
         void overseas_delistedAfterEtYesterday_noClampApplied() {
             Stock stock = buildDelistedStock("AAPL", Market.NASDAQ, LocalDate.of(2026, 7, 20));
 
-            LocalDate cap = runner(clock).resolveCap(stock);
+            LocalDate cap = runner(clock).resolveCap(stock, "daily_ohlcv");
 
             assertThat(cap).isEqualTo(LocalDate.of(2026, 7, 19));
         }
@@ -363,8 +380,8 @@ class StockCoveredGapWalkRunnerTest {
                     .walkGapForward(
                             any(),
                             any(),
-                            org.mockito.ArgumentMatchers.eq(LocalDate.of(2025, 12, 15)),
-                            org.mockito.ArgumentMatchers.eq(CoveredCalendarDomain.DOMESTIC));
+                            eq(LocalDate.of(2025, 12, 15)),
+                            eq(CoveredCalendarDomain.DOMESTIC));
         }
     }
 
@@ -378,5 +395,136 @@ class StockCoveredGapWalkRunnerTest {
                 .attemptCount(0)
                 .lastRowCount(0)
                 .build();
+    }
+
+    @Nested
+    @DisplayName(
+            "resolveCap — 국내 세 테이블 상한 = C(t) (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007, AC-AM2-007)")
+    class ConfirmedTradeDateCap {
+
+        private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+
+        private static final List<String> CONFIRMED_CAP_TABLES =
+                List.of("daily_ohlcv", "investor_trend", "short_sale_domestic");
+
+        /** 2026-12-01 ~ 12-31 평일 개장·주말 휴장 KRX 캘린더. */
+        private Map<LocalDate, Boolean> decemberWeekdays() {
+            return LocalDate.of(2026, 12, 1)
+                    .datesUntil(LocalDate.of(2027, 1, 1))
+                    .collect(
+                            Collectors.toMap(
+                                    Function.identity(),
+                                    d ->
+                                            d.getDayOfWeek() != DayOfWeek.SATURDAY
+                                                    && d.getDayOfWeek() != DayOfWeek.SUNDAY));
+        }
+
+        /** 실제 {@link MarketSessionGate}로 C(t)를 계산하는 실행기 — 게이트·가드·실행기가 같은 시계를 쓴다. */
+        private StockCoveredGapWalkRunner runnerAt(
+                String kstDateTime, Map<LocalDate, Boolean> cal) {
+            Clock clock =
+                    Clock.fixed(LocalDateTime.parse(kstDateTime).atZone(KST).toInstant(), KST);
+            MarketSessionGate gate =
+                    new MarketSessionGate(
+                            new SimpleMeterRegistry(),
+                            new KisMarketSchedule(clock),
+                            clock,
+                            mock(MarketCalendarRepository.class));
+            if (cal != null) {
+                gate.updateCalendar(cal);
+            }
+            return runner(clock, gate);
+        }
+
+        @Test
+        @DisplayName("화 02:00 백필 — 세 테이블 상한 = 금 12-11 (월 12-14 봉은 아직 복귀 전)")
+        void tuesday0200_capIsFriday() {
+            StockCoveredGapWalkRunner runner = runnerAt("2026-12-15T02:00:00", decemberWeekdays());
+            Stock stock = buildStock("005930", Market.KOSPI);
+
+            assertThat(CONFIRMED_CAP_TABLES)
+                    .allSatisfy(
+                            table ->
+                                    assertThat(runner.resolveCap(stock, table))
+                                            .as(table)
+                                            .isEqualTo(LocalDate.of(2026, 12, 11)));
+        }
+
+        @Test
+        @DisplayName("토 10:00·14:00 주말 백필 — 세 테이블 상한 = 목 12-17 (금 봉은 월 07:00까지 보류)")
+        void saturday_capIsThursday() {
+            Stock stock = buildStock("005930", Market.KOSDAQ);
+            StockCoveredGapWalkRunner at10 = runnerAt("2026-12-19T10:00:00", decemberWeekdays());
+            StockCoveredGapWalkRunner at14 = runnerAt("2026-12-19T14:00:00", decemberWeekdays());
+
+            assertThat(CONFIRMED_CAP_TABLES)
+                    .allSatisfy(
+                            table -> {
+                                assertThat(at10.resolveCap(stock, table))
+                                        .as(table + " 10:00")
+                                        .isEqualTo(LocalDate.of(2026, 12, 17));
+                                assertThat(at14.resolveCap(stock, table))
+                                        .as(table + " 14:00")
+                                        .isEqualTo(LocalDate.of(2026, 12, 17));
+                            });
+        }
+
+        @Test
+        @DisplayName("credit_balance 상한은 변경 전과 같다 — 오늘(KST)")
+        void creditBalance_capUnchanged() {
+            StockCoveredGapWalkRunner runner = runnerAt("2026-12-15T02:00:00", decemberWeekdays());
+
+            assertThat(runner.resolveCap(buildStock("005930", Market.KOSPI), "credit_balance"))
+                    .isEqualTo(LocalDate.of(2026, 12, 15));
+        }
+
+        @Test
+        @DisplayName("해외 종목 상한은 변경 전과 같다 — 세 테이블 이름이어도 ET 전일")
+        void overseas_capUnchanged() {
+            StockCoveredGapWalkRunner runner = runnerAt("2026-12-15T02:00:00", decemberWeekdays());
+
+            // 2026-12-15 02:00 KST == 2026-12-14 12:00 EST → ET 전일 12-13
+            assertThat(runner.resolveCap(buildStock("AAPL", Market.NASDAQ), "daily_ohlcv"))
+                    .isEqualTo(LocalDate.of(2026, 12, 13));
+        }
+
+        @Test
+        @DisplayName("상폐일이 C보다 이르면 상폐일이 상한 — min(C, delisted_at)")
+        void delistedBeforeCap_clampsToDelistedAt() {
+            StockCoveredGapWalkRunner runner = runnerAt("2026-12-15T02:00:00", decemberWeekdays());
+            Stock delisted = buildDelistedStock("010620", Market.KOSPI, LocalDate.of(2026, 12, 10));
+
+            assertThat(runner.resolveCap(delisted, "investor_trend"))
+                    .isEqualTo(LocalDate.of(2026, 12, 10));
+        }
+
+        @Test
+        @DisplayName("C(t) 계산 불가(캘린더 미로드) — 세 테이블 갭 워크는 건너뛰고 credit_balance는 그대로 돈다")
+        void notComputable_skipsConfirmedTablesOnly() {
+            // Arrange
+            StockCoveredGapWalkRunner runner = runnerAt("2026-12-19T10:00:00", null);
+            Stock stock = buildStock("005930", Market.KOSPI);
+            for (String table :
+                    List.of(
+                            "daily_ohlcv",
+                            "investor_trend",
+                            "credit_balance",
+                            "short_sale_domestic")) {
+                when(backfillStatusRepository.findByTargetTypeAndDataTableOrderById("STOCK", table))
+                        .thenReturn(List.of(buildStatus("005930", table)));
+            }
+
+            // Act
+            runner.runFor(Map.of("005930", stock), session);
+
+            // Assert — credit_balance 한 건만 walkGapForward까지 간다(상한 = 오늘 12-19)
+            verify(coveredRangeService, times(1)).walkGapForward(any(), any(), any(), any());
+            verify(coveredRangeService)
+                    .walkGapForward(
+                            any(),
+                            any(),
+                            eq(LocalDate.of(2026, 12, 19)),
+                            eq(CoveredCalendarDomain.DOMESTIC));
+        }
     }
 }

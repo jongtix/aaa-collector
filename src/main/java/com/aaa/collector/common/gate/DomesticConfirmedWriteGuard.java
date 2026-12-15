@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -40,6 +41,13 @@ public class DomesticConfirmedWriteGuard {
     /** 건너뜀 카운터 이름 — C(t) 계산 불가로 국내 쓰기를 막은 횟수(REQ-AM2-006). */
     public static final String SKIP_COUNTER_NAME =
             "aaa_collector_domestic_confirmed_date_skip_total";
+
+    /**
+     * 저장 가드와 백필 캡·초기 anchor(C(t))가 적용되는 {@code data_table} — 애프터마켓 복귀 영향을 받는 세
+     * 테이블(REQ-AM2-005/007). {@code credit_balance}는 영향이 없어 제외한다.
+     */
+    public static final Set<String> GUARDED_DATA_TABLES =
+            Set.of("daily_ohlcv", "investor_trend", "short_sale_domestic");
 
     /** 경로 라벨 — 일일 체인(캐치업 재실행 포함). */
     public static final String PATH_CHAIN = "chain";
