@@ -2,11 +2,13 @@ package com.aaa.collector.stock.backfill;
 
 import com.aaa.collector.backfill.BackfillStatus;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.supply.ShortSaleCollectionService;
 import com.aaa.collector.stock.supply.ShortSaleFetch;
 import java.time.LocalDate;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -23,6 +25,9 @@ import org.springframework.stereotype.Component;
 public class ShortSaleDomesticRouteHandler implements BackfillRouteHandler {
 
     private final ShortSaleCollectionService shortSaleService;
+
+    /** 초기 anchor C(t) 공급 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007). */
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
 
     @Override
     public String dataTable() {
@@ -53,5 +58,13 @@ public class ShortSaleDomesticRouteHandler implements BackfillRouteHandler {
                 status.getTargetCode(),
                 fetchDto.getClass().getSimpleName());
         return BackfillWindowResult.EMPTY;
+    }
+
+    @Override
+    public Optional<LocalDate> initialAnchor(Stock stock) {
+        // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007: 진행점이 없는 국내 status의 첫 창은 확정 거래일 상한 C(t)에서 시작한다
+        return Optional.of(
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, stock.getSymbol()));
     }
 }

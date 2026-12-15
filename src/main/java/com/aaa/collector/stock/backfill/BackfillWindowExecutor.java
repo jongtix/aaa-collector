@@ -663,22 +663,36 @@ public class BackfillWindowExecutor {
         return handler.persist(status, stock, fetchDto);
     }
 
-    // @MX:NOTE: [AUTO] GROUP_B 초기 anchor — delisted_at 데이터 종점 우선, 미확정은 어제(KST)
+    // @MX:NOTE: [AUTO] GROUP_B 초기 anchor — delisted_at 데이터 종점 우선, 미확정은 어제(KST). 국내 daily_ohlcv·
+    // investor_trend·short_sale_domestic의 미확정 anchor는 확정 거래일 상한 C(t)다(SPEC-COLLECTOR-AFTERMKT-002
+    // REQ-AM2-007, 값은 각 BackfillRouteHandler#initialAnchor) — 02:00·주말 백필의 첫 창이 복귀 전 봉을 조회하지 않게 한다.
     // @MX:REASON: 상폐 종목 첫 창이 데이터 종점을 즉시 포함하도록 유도 — "전결손 위장" COMPLETED 해소
-    // @MX:SPEC: SPEC-COLLECTOR-BACKFILL-013
+    // @MX:SPEC: SPEC-COLLECTOR-BACKFILL-013, SPEC-COLLECTOR-AFTERMKT-002
     private LocalDate resolveAnchor(BackfillStatus status, Stock stock) {
         if (status.getLastCollectedDate() == null) {
             if (OVERSEAS_MARKETS.contains(stock.getMarket())) {
                 // ET 기준 어제 — KST 어제는 미국 장중을 가리킬 수 있음 (aaa-infra#91)
                 return LocalDate.now(ET).minusDays(1);
             }
-            if (BackfillGroup.ofDataTable(status.getDataTable()) == BackfillGroup.GROUP_B) {
+            boolean groupB =
+                    BackfillGroup.ofDataTable(status.getDataTable()) == BackfillGroup.GROUP_B;
+            if (groupB && stock.getDelistedAt() != null) {
                 // SPEC-COLLECTOR-BACKFILL-013 REQ-BACKFILL-161/-163/-166: 상폐 확정 GROUP_B 종목은
-                // delistedAt(데이터 유효 종점), 그 외(활성·거래정지·WLSYNC 미sync)는 어제(KST) — 이후 walk-back
-                // probe(REQ-164/165)가 방어한다.
-                return stock.getDelistedAt() != null
-                        ? stock.getDelistedAt()
-                        : LocalDate.now(KST).minusDays(1);
+                // delistedAt(데이터 유효 종점) — 이후 walk-back probe(REQ-164/165)가 방어한다.
+                return stock.getDelistedAt();
+            }
+            // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007: 국내 세 테이블은 핸들러가 C(t)를 돌려준다.
+            // 계산 불가면 예외 — 오케스트레이터가 윈도우 오류로 받아 진행점을 바꾸지 않고 다음 회차에
+            // 재시도한다(REQ-AM2-006).
+            Optional<LocalDate> tableAnchor =
+                    Optional.ofNullable(handlerMap.get(status.getDataTable()))
+                            .flatMap(handler -> handler.initialAnchor(stock));
+            if (tableAnchor.isPresent()) {
+                return tableAnchor.get();
+            }
+            if (groupB) {
+                // credit_balance — 활성·거래정지·WLSYNC 미sync는 어제(KST), walk-back probe가 방어한다(무변경)
+                return LocalDate.now(KST).minusDays(1);
             }
             // GROUP_A 분기 무변경 (SPEC-COLLECTOR-BACKFILL-013 REQ-BACKFILL-173)
             // 오늘 날짜는 KIS API TIME LIMIT(00:00~15:40) 대상 — 어제(과거)로 초기화 (REQ-BACKFILL-060)

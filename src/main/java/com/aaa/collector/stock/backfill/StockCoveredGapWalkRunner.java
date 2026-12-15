@@ -4,6 +4,8 @@ import com.aaa.collector.backfill.BackfillStatus;
 import com.aaa.collector.backfill.BackfillStatusRepository;
 import com.aaa.collector.backfill.CoveredCalendarDomain;
 import com.aaa.collector.backfill.CoveredRangeService;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.daily.DomesticDailyOhlcvCollectionService;
@@ -67,6 +69,7 @@ public class StockCoveredGapWalkRunner {
     private final CreditBalanceCollectionService creditBalanceService;
     private final ShortSaleCollectionService shortSaleService;
     private final Clock clock;
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
 
     /**
      * 4개 data_table 전체({@code COMPLETED} 포함)를 순회하며 정방향 갭 walk를 수행한다.
@@ -92,23 +95,13 @@ public class StockCoveredGapWalkRunner {
     @SuppressWarnings("PMD.AvoidCatchingGenericException") // 대상 단위 예외 격리 — AC-7.1과 동일 정신
     private void runOne(BackfillStatus status, Stock stock, LeaseSession session) {
         try {
-            LocalDate cap = resolveCap(stock);
-            StockRangeCoveredGapFiller filler =
-                    new StockRangeCoveredGapFiller(
-                            status,
-                            stock,
-                            cap,
-                            session,
-                            domesticOhlcvService,
-                            overseasOhlcvService,
-                            investorTrendService,
-                            creditBalanceService,
-                            shortSaleService);
-            CoveredCalendarDomain domain =
-                    OVERSEAS_MARKETS.contains(stock.getMarket())
-                            ? CoveredCalendarDomain.OVERSEAS
-                            : CoveredCalendarDomain.DOMESTIC;
-            coveredRangeService.walkGapForward(status, filler, cap, domain);
+            walk(status, stock, session);
+        } catch (ConfirmedTradeDateUnavailableException e) {
+            // REQ-AM2-006: C(t) 계산 불가 — 이번 회차 이 대상은 조회·저장하지 않는다(가드가 카운터·로그를 남겼다)
+            log.warn(
+                    "[stock-covered-gap-walk] C(t) 계산 불가로 건너뜀 — symbol={}, table={}",
+                    status.getTargetCode(),
+                    status.getDataTable());
         } catch (Exception e) {
             log.error(
                     "[stock-covered-gap-walk] 예외 — symbol={}, table={}, 다음 회차 재개",
@@ -118,6 +111,27 @@ public class StockCoveredGapWalkRunner {
         }
     }
 
+    /** 대상 하나의 상한을 정하고 정방향 갭 walk를 수행한다. */
+    private void walk(BackfillStatus status, Stock stock, LeaseSession session) {
+        LocalDate cap = resolveCap(stock, status.getDataTable());
+        StockRangeCoveredGapFiller filler =
+                new StockRangeCoveredGapFiller(
+                        status,
+                        stock,
+                        cap,
+                        session,
+                        domesticOhlcvService,
+                        overseasOhlcvService,
+                        investorTrendService,
+                        creditBalanceService,
+                        shortSaleService);
+        CoveredCalendarDomain domain =
+                OVERSEAS_MARKETS.contains(stock.getMarket())
+                        ? CoveredCalendarDomain.OVERSEAS
+                        : CoveredCalendarDomain.DOMESTIC;
+        coveredRangeService.walkGapForward(status, filler, cap, domain);
+    }
+
     // @MX:NOTE: [AUTO] 해외 종목은 ET 전일을 상한으로 캡 — KST 벽시계를 그대로 쓰면 매일 02:00 KST 크론 발화 시점에
     // 미국 장이 아직 전일(ET) 거래 중이라 KIS 미확정(장중) 부분바가 반환되고 INSERT IGNORE로 영구 저장되어 확정바 업데이트를
     // 영구 차단한다(aaa-infra#112). 진입점(runOne)에서 산출해 filler 생성자·walkGapForward 양쪽에 동일 값으로 주입한다 —
@@ -125,15 +139,34 @@ public class StockCoveredGapWalkRunner {
     // 상폐 확정 종목(delisted_at 비-NULL)은 상한을 min(base, delisted_at)으로 추가 clamp한다 — 그렇지 않으면
     // 후보 개방(SPEC-COLLECTOR-BACKFILL-014)으로 새로 노출되는 상폐 종목이 상폐일 이후 미래 구간을 매 회차
     // 반복 조회하는 무한 no-op 낭비 루프에 빠진다.
+    // 국내 daily_ohlcv·investor_trend·short_sale_domestic은 확정 거래일 상한 C(t)를 캡으로 쓴다 — 02:00·주말
+    // 백필이 복귀 전 봉(오늘 07:00 체인이 아직 적재하지 않은 거래일)을 굳히지 않게 한다(SPEC-COLLECTOR-AFTERMKT-002).
+    // credit_balance는 오늘(KST) 캡을 유지한다.
     // @MX:REASON: aaa-infra#112 근본원인 대칭 조치, DP-1 확정안(진입점 캡). aaa-infra#91과 동일 정신(ET 대칭 처리).
     //             delisted clamp는 SPEC-COLLECTOR-BACKFILL-014 REQ-BACKFILL-179(산정 규칙)/-182(미제공 시
-    //             축퇴) — 후보 개방과 배포 결합(REQ-184).
-    // @MX:SPEC: SPEC-COLLECTOR-BACKFILL-012, SPEC-COLLECTOR-BACKFILL-014
-    LocalDate resolveCap(Stock stock) {
-        LocalDate base =
-                OVERSEAS_MARKETS.contains(stock.getMarket())
-                        ? LocalDate.now(clock.withZone(ET)).minusDays(1)
-                        : LocalDate.now(clock.withZone(KST));
+    //             축퇴) — 후보 개방과 배포 결합(REQ-184). 국내 세 테이블 C(t) 캡은 SPEC-COLLECTOR-AFTERMKT-002
+    // REQ-AM2-007.
+    // @MX:SPEC: SPEC-COLLECTOR-BACKFILL-012, SPEC-COLLECTOR-BACKFILL-014,
+    // SPEC-COLLECTOR-AFTERMKT-002
+    /**
+     * 갭 워크 상한을 정한다.
+     *
+     * @param stock 대상 종목
+     * @param dataTable 대상 data_table
+     * @return 상한(상폐일 clamp 적용)
+     * @throws ConfirmedTradeDateUnavailableException 국내 세 테이블인데 C(t) 계산 불가
+     */
+    LocalDate resolveCap(Stock stock, String dataTable) {
+        LocalDate base;
+        if (OVERSEAS_MARKETS.contains(stock.getMarket())) {
+            base = LocalDate.now(clock.withZone(ET)).minusDays(1);
+        } else if (DomesticConfirmedWriteGuard.GUARDED_DATA_TABLES.contains(dataTable)) {
+            base =
+                    confirmedWriteGuard.requireCeiling(
+                            DomesticConfirmedWriteGuard.PATH_BACKFILL, stock.getSymbol());
+        } else {
+            base = LocalDate.now(clock.withZone(KST));
+        }
         LocalDate delistedAt = stock.getDelistedAt();
         return (delistedAt != null && delistedAt.isBefore(base)) ? delistedAt : base;
     }

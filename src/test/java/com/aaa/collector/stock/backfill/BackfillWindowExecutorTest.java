@@ -1,10 +1,13 @@
 package com.aaa.collector.stock.backfill;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.aaa.collector.backfill.BackfillMetrics;
@@ -16,7 +19,14 @@ import com.aaa.collector.backfill.BackfillTerminationPolicy;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
 import com.aaa.collector.backfill.TerminationDecision;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
+import com.aaa.collector.kis.websocket.KisMarketSchedule;
+import com.aaa.collector.market.calendar.MarketCalendarRepository;
+import com.aaa.collector.market.session.MarketSessionGate;
 import com.aaa.collector.stock.DividendBackfillFetch;
 import com.aaa.collector.stock.DividendScheduleCollectionService;
 import com.aaa.collector.stock.RevSplitBackfillCapSaturatedException;
@@ -34,14 +44,22 @@ import com.aaa.collector.stock.rights.OverseasDividendBackfillService;
 import com.aaa.collector.stock.rights.OverseasSplitBackfillFetch;
 import com.aaa.collector.stock.rights.OverseasSplitCollectionService;
 import com.aaa.collector.stock.supply.CreditBalanceCollectionService;
+import com.aaa.collector.stock.supply.CreditBalanceFetch;
 import com.aaa.collector.stock.supply.InvestorTrendCollectionService;
 import com.aaa.collector.stock.supply.InvestorTrendFetch;
 import com.aaa.collector.stock.supply.ShortSaleCollectionService;
 import com.aaa.collector.stock.supply.ShortSaleFetch;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -64,6 +82,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("BackfillWindowExecutor corporate_events 시장별 소스 분기 단위 테스트")
 class BackfillWindowExecutorTest {
+
+    /** 초기 anchor로 쓰일 C(t) — 실제 어제(KST)와 겹치지 않는 고정값(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007). */
+    private static final LocalDate CONFIRMED = LocalDate.of(2026, 11, 27);
 
     @Mock private BackfillStatusRepository backfillStatusRepository;
     @Mock private DomesticDailyOhlcvCollectionService domesticOhlcvService;
@@ -93,9 +114,22 @@ class BackfillWindowExecutorTest {
         List<BackfillRouteHandler> handlers =
                 List.of(
                         new DailyOhlcvRouteHandler(
-                                domesticOhlcvService, overseasOhlcvService, windowAdvancer),
-                        new ShortSaleDomesticRouteHandler(shortSaleService),
-                        new InvestorTrendRouteHandler(investorTrendService),
+                                domesticOhlcvService,
+                                overseasOhlcvService,
+                                windowAdvancer,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
+                        new ShortSaleDomesticRouteHandler(
+                                shortSaleService,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
+                        new InvestorTrendRouteHandler(
+                                investorTrendService,
+                                ConfirmedWriteGuardFixtures.of(
+                                        new FixedConfirmedTradeDateGate(CONFIRMED),
+                                        ConfirmedWriteGuardFixtures.DEFAULT_NOW)),
                         new CreditBalanceRouteHandler(creditBalanceService),
                         new CorporateEventsRouteHandler(
                                 revSplitService, overseasSplitService, windowAdvancer),
@@ -283,7 +317,7 @@ class BackfillWindowExecutorTest {
     class PersistDispatch {
 
         private BackfillStatus mockedStatus(String symbol) {
-            BackfillStatus status = Mockito.mock(BackfillStatus.class);
+            BackfillStatus status = mock(BackfillStatus.class);
             when(status.getId()).thenReturn(1L);
             when(status.getDataTable()).thenReturn("corporate_events");
             Mockito.lenient().when(status.getTargetCode()).thenReturn(symbol);
@@ -397,7 +431,7 @@ class BackfillWindowExecutorTest {
     class MarkVerifiedGate {
 
         private BackfillStatus mockedStatus(String symbol, String dataTable) {
-            BackfillStatus status = Mockito.mock(BackfillStatus.class);
+            BackfillStatus status = mock(BackfillStatus.class);
             when(status.getId()).thenReturn(1L);
             when(status.getDataTable()).thenReturn(dataTable);
             Mockito.lenient().when(status.getTargetCode()).thenReturn(symbol);
@@ -484,7 +518,7 @@ class BackfillWindowExecutorTest {
             Stock samsung = stock("005930", Market.KOSPI);
             BackfillStatus status = mockedStatus("005930", "short_sale_domestic");
             Mockito.lenient().when(status.getStaleCount()).thenReturn(0);
-            ShortSaleFetch fetch = Mockito.mock(ShortSaleFetch.class);
+            ShortSaleFetch fetch = mock(ShortSaleFetch.class);
             when(shortSaleService.persistWindow(eq(status), eq(samsung), eq(fetch)))
                     .thenReturn(BackfillWindowResult.EMPTY);
             when(terminationPolicy.decide(any()))
@@ -537,8 +571,10 @@ class BackfillWindowExecutorTest {
         }
 
         @Test
-        @DisplayName("AC-2: 활성 종목(delistedAt==null) → anchor=어제(KST) — 비회귀")
-        void activeStock_anchorIsYesterdayKst() throws InterruptedException {
+        @DisplayName(
+                "AC-2: 활성 종목(delistedAt==null) investor_trend → anchor = 확정 거래일 상한 C(t)"
+                        + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007)")
+        void activeStock_anchorIsConfirmedTradeDate() throws InterruptedException {
             Stock active = stock("005930", Market.KOSPI);
             ArgumentCaptor<LocalDate> anchorCaptor = ArgumentCaptor.forClass(LocalDate.class);
             when(investorTrendService.fetchWindow(anchorCaptor.capture(), eq(active), eq(session)))
@@ -546,11 +582,65 @@ class BackfillWindowExecutorTest {
 
             executor.fetchWindow(groupBStatus("005930", "investor_trend"), active, session);
 
-            assertThat(anchorCaptor.getValue()).isEqualTo(LocalDate.now(KST).minusDays(1));
+            assertThat(anchorCaptor.getValue()).isEqualTo(CONFIRMED);
         }
 
         @Test
-        @DisplayName("AC-3: GROUP_A(daily_ohlcv)는 delistedAt 분기 미적용 — 무변경(어제)")
+        @DisplayName("short_sale_domestic 활성 종목 → anchor = C(t) (REQ-AM2-007)")
+        void shortSaleActiveStock_anchorIsConfirmedTradeDate() throws InterruptedException {
+            Stock active = stock("005930", Market.KOSPI);
+            ArgumentCaptor<BackfillStatus> statusCaptor =
+                    ArgumentCaptor.forClass(BackfillStatus.class);
+            when(shortSaleService.fetchWindow(statusCaptor.capture(), eq(active), eq(session)))
+                    .thenReturn(new ShortSaleFetch(List.of(), null, 0));
+
+            executor.fetchWindow(groupBStatus("005930", "short_sale_domestic"), active, session);
+
+            assertThat(statusCaptor.getValue().getLastCollectedDate()).isEqualTo(CONFIRMED);
+        }
+
+        @Test
+        @DisplayName("credit_balance 활성 종목 → anchor = 어제(KST) — 변경 없음(REQ-AM2-007)")
+        void creditBalanceActiveStock_anchorUnchanged() throws InterruptedException {
+            Stock active = stock("005930", Market.KOSPI);
+            ArgumentCaptor<BackfillStatus> statusCaptor =
+                    ArgumentCaptor.forClass(BackfillStatus.class);
+            when(creditBalanceService.fetchWindow(statusCaptor.capture(), eq(active), eq(session)))
+                    .thenReturn(new CreditBalanceFetch(List.of(), null, 0));
+
+            executor.fetchWindow(groupBStatus("005930", "credit_balance"), active, session);
+
+            assertThat(statusCaptor.getValue().getLastCollectedDate())
+                    .isEqualTo(LocalDate.now(KST).minusDays(1));
+        }
+
+        @Test
+        @DisplayName("short_sale_domestic 상폐 종목 → anchor = delistedAt 유지(REQ-AM2-007)")
+        void shortSaleDelistedStock_anchorIsDelistedAt() throws InterruptedException {
+            LocalDate delistedAt = LocalDate.of(2025, 12, 1);
+            Stock delisted =
+                    Stock.builder()
+                            .symbol("010620")
+                            .nameKo("HD현대미포")
+                            .market(Market.KOSPI)
+                            .assetType(AssetType.STOCK)
+                            .active(false)
+                            .delistedAt(delistedAt)
+                            .build();
+            ArgumentCaptor<BackfillStatus> statusCaptor =
+                    ArgumentCaptor.forClass(BackfillStatus.class);
+            when(shortSaleService.fetchWindow(statusCaptor.capture(), eq(delisted), eq(session)))
+                    .thenReturn(new ShortSaleFetch(List.of(), null, 0));
+
+            executor.fetchWindow(groupBStatus("010620", "short_sale_domestic"), delisted, session);
+
+            assertThat(statusCaptor.getValue().getLastCollectedDate()).isEqualTo(delistedAt);
+        }
+
+        @Test
+        @DisplayName(
+                "AC-3: GROUP_A(daily_ohlcv)는 delistedAt 분기 미적용 — 국내는 C(t)"
+                        + " (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007)")
         void groupA_delistedAt_notApplied() throws InterruptedException {
             LocalDate delistedAt = LocalDate.of(2025, 12, 1);
             Stock delisted =
@@ -570,8 +660,8 @@ class BackfillWindowExecutorTest {
 
             executor.fetchWindow(groupBStatus("010620", "daily_ohlcv"), delisted, session);
 
-            // GROUP_A 분기는 delistedAt을 반영하지 않고 "어제"를 그대로 사용한다(REQ-BACKFILL-173).
-            assertThat(anchorCaptor.getValue()).isEqualTo(LocalDate.now().minusDays(1));
+            // GROUP_A 분기는 delistedAt을 반영하지 않는다(REQ-BACKFILL-173). 국내 daily_ohlcv 초기 anchor는 C(t)다.
+            assertThat(anchorCaptor.getValue()).isEqualTo(CONFIRMED);
         }
     }
 
@@ -640,7 +730,7 @@ class BackfillWindowExecutorTest {
 
         private BackfillStatus mockedGroupBStatus(
                 String symbol, String dataTable, LocalDate lastCollectedDate) {
-            BackfillStatus status = Mockito.mock(BackfillStatus.class);
+            BackfillStatus status = mock(BackfillStatus.class);
             when(status.getId()).thenReturn(1L);
             when(status.getDataTable()).thenReturn(dataTable);
             Mockito.lenient().when(status.getTargetCode()).thenReturn(symbol);
@@ -660,7 +750,7 @@ class BackfillWindowExecutorTest {
             LocalDate probedAnchor = LocalDate.of(2020, 1, 1);
             BackfillStatus status =
                     mockedGroupBStatus("010620", "short_sale_domestic", probedAnchor);
-            ShortSaleFetch fetch = Mockito.mock(ShortSaleFetch.class);
+            ShortSaleFetch fetch = mock(ShortSaleFetch.class);
             when(shortSaleService.persistWindow(eq(status), eq(stock), eq(fetch)))
                     .thenReturn(BackfillWindowResult.EMPTY);
             when(terminationPolicy.decide(any())).thenReturn(TerminationDecision.continueProbing());
@@ -681,7 +771,7 @@ class BackfillWindowExecutorTest {
             LocalDate probedAnchor = LocalDate.of(1985, 1, 4);
             BackfillStatus status =
                     mockedGroupBStatus("010620", "short_sale_domestic", probedAnchor);
-            ShortSaleFetch fetch = Mockito.mock(ShortSaleFetch.class);
+            ShortSaleFetch fetch = mock(ShortSaleFetch.class);
             when(shortSaleService.persistWindow(eq(status), eq(stock), eq(fetch)))
                     .thenReturn(BackfillWindowResult.EMPTY);
             when(terminationPolicy.decide(any()))
@@ -691,6 +781,140 @@ class BackfillWindowExecutorTest {
 
             verify(windowAdvancer, never()).nextGroupBProbeAnchor(any(), any(), any());
             verify(status).advance(eq(BackfillStatusType.COMPLETED), any(), eq(0), any());
+        }
+    }
+
+    @Nested
+    @DisplayName(
+            "resolveAnchor — 국내 세 테이블 초기 anchor = C(t) (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007, AC-AM2-007)")
+    class ConfirmedTradeDateAnchor {
+
+        private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+
+        private Map<LocalDate, Boolean> decemberWeekdays() {
+            return LocalDate.of(2026, 12, 1)
+                    .datesUntil(LocalDate.of(2027, 1, 1))
+                    .collect(
+                            Collectors.toMap(
+                                    Function.identity(),
+                                    d ->
+                                            d.getDayOfWeek() != DayOfWeek.SATURDAY
+                                                    && d.getDayOfWeek() != DayOfWeek.SUNDAY));
+        }
+
+        /** 실제 {@link MarketSessionGate}로 C(t)를 계산하는 실행기. {@code calendar}가 null이면 캘린더 미로드. */
+        private BackfillWindowExecutor executorAt(
+                String kstDateTime, Map<LocalDate, Boolean> calendar) {
+            Clock clock =
+                    Clock.fixed(LocalDateTime.parse(kstDateTime).atZone(KST).toInstant(), KST);
+            MarketSessionGate gate =
+                    new MarketSessionGate(
+                            new SimpleMeterRegistry(),
+                            new KisMarketSchedule(clock),
+                            clock,
+                            mock(MarketCalendarRepository.class));
+            if (calendar != null) {
+                gate.updateCalendar(calendar);
+            }
+            DomesticConfirmedWriteGuard guard =
+                    new DomesticConfirmedWriteGuard(gate, clock, new SimpleMeterRegistry());
+            return new BackfillWindowExecutor(
+                    backfillStatusRepository,
+                    domesticOhlcvService,
+                    overseasOhlcvService,
+                    terminationPolicy,
+                    windowAdvancer,
+                    backfillMetrics,
+                    transactionTemplate,
+                    new BackfillProperties(),
+                    List.of(
+                            new DailyOhlcvRouteHandler(
+                                    domesticOhlcvService,
+                                    overseasOhlcvService,
+                                    windowAdvancer,
+                                    guard),
+                            new ShortSaleDomesticRouteHandler(shortSaleService, guard),
+                            new InvestorTrendRouteHandler(investorTrendService, guard),
+                            new CreditBalanceRouteHandler(creditBalanceService)));
+        }
+
+        private BackfillStatus pending(String dataTable) {
+            return BackfillStatus.builder()
+                    .targetType("STOCK")
+                    .targetCode("005930")
+                    .dataTable(dataTable)
+                    .status(BackfillStatusType.PENDING)
+                    .build();
+        }
+
+        /** 세 테이블 각각의 초기 anchor를 캡처해 돌려준다. */
+        private List<LocalDate> anchorsAt(String kstDateTime) throws InterruptedException {
+            BackfillWindowExecutor at = executorAt(kstDateTime, decemberWeekdays());
+            Stock active = stock("005930", Market.KOSPI);
+            when(windowAdvancer.groupAFromDate()).thenReturn(floor);
+            ArgumentCaptor<LocalDate> dailyAnchor = ArgumentCaptor.forClass(LocalDate.class);
+            when(domesticOhlcvService.fetchWindow(
+                            eq(floor), dailyAnchor.capture(), eq(active), eq(session)))
+                    .thenReturn(new DomesticDailyOhlcvFetch(List.of(), null, 0, 100));
+            ArgumentCaptor<LocalDate> investorAnchor = ArgumentCaptor.forClass(LocalDate.class);
+            when(investorTrendService.fetchWindow(
+                            investorAnchor.capture(), eq(active), eq(session)))
+                    .thenReturn(new InvestorTrendFetch(List.of(), null, 0));
+            ArgumentCaptor<BackfillStatus> shortStatus =
+                    ArgumentCaptor.forClass(BackfillStatus.class);
+            when(shortSaleService.fetchWindow(shortStatus.capture(), eq(active), eq(session)))
+                    .thenReturn(new ShortSaleFetch(List.of(), null, 0));
+
+            at.fetchWindow(pending("daily_ohlcv"), active, session);
+            at.fetchWindow(pending("investor_trend"), active, session);
+            at.fetchWindow(pending("short_sale_domestic"), active, session);
+
+            return List.of(
+                    dailyAnchor.getValue(),
+                    investorAnchor.getValue(),
+                    shortStatus.getValue().getLastCollectedDate());
+        }
+
+        @Test
+        @DisplayName("화 02:00 — 세 테이블 초기 anchor = 금 12-11")
+        void tuesday0200_anchorIsFriday() throws InterruptedException {
+            assertThat(anchorsAt("2026-12-15T02:00:00")).containsOnly(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("토 10:00 — 세 테이블 초기 anchor = 목 12-17")
+        void saturday1000_anchorIsThursday() throws InterruptedException {
+            assertThat(anchorsAt("2026-12-19T10:00:00")).containsOnly(LocalDate.of(2026, 12, 17));
+        }
+
+        @Test
+        @DisplayName("토 14:00 — 세 테이블 초기 anchor = 목 12-17")
+        void saturday1400_anchorIsThursday() throws InterruptedException {
+            assertThat(anchorsAt("2026-12-19T14:00:00")).containsOnly(LocalDate.of(2026, 12, 17));
+        }
+
+        @Test
+        @DisplayName("C(t) 계산 불가(캘린더 미로드) — 초기 anchor를 정하지 못하고 KIS 조회 없이 예외로 막는다")
+        void notComputable_throwsWithoutFetch() {
+            BackfillWindowExecutor at = executorAt("2026-12-19T10:00:00", null);
+            Stock active = stock("005930", Market.KOSPI);
+
+            assertThatThrownBy(() -> at.fetchWindow(pending("investor_trend"), active, session))
+                    .isInstanceOf(ConfirmedTradeDateUnavailableException.class);
+            verifyNoInteractions(investorTrendService);
+        }
+
+        @Test
+        @DisplayName("C(t) 계산 불가여도 credit_balance 초기 anchor는 변경 없이 어제(KST)")
+        void notComputable_creditBalanceUnaffected() throws InterruptedException {
+            BackfillWindowExecutor at = executorAt("2026-12-19T10:00:00", null);
+            Stock active = stock("005930", Market.KOSPI);
+            when(creditBalanceService.fetchWindow(any(), eq(active), eq(session)))
+                    .thenReturn(new CreditBalanceFetch(List.of(), null, 0));
+
+            at.fetchWindow(pending("credit_balance"), active, session);
+
+            verify(creditBalanceService).fetchWindow(any(), eq(active), eq(session));
         }
     }
 }

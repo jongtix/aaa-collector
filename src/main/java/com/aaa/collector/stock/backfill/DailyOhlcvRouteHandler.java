@@ -3,6 +3,7 @@ package com.aaa.collector.stock.backfill;
 import com.aaa.collector.backfill.BackfillStatus;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.Stock;
 import com.aaa.collector.stock.daily.DomesticDailyOhlcvCollectionService;
@@ -11,6 +12,7 @@ import com.aaa.collector.stock.daily.OverseasDailyOhlcvCollectionService;
 import com.aaa.collector.stock.daily.OverseasDailyOhlcvFetch;
 import com.aaa.collector.stock.enums.Market;
 import java.time.LocalDate;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,6 +39,9 @@ public class DailyOhlcvRouteHandler implements BackfillRouteHandler {
     private final DomesticDailyOhlcvCollectionService domesticOhlcvService;
     private final OverseasDailyOhlcvCollectionService overseasOhlcvService;
     private final BackfillWindowAdvancer windowAdvancer;
+
+    /** 초기 anchor C(t) 공급 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007). */
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
 
     @Override
     public String dataTable() {
@@ -75,5 +80,16 @@ public class DailyOhlcvRouteHandler implements BackfillRouteHandler {
                 yield BackfillWindowResult.EMPTY;
             }
         };
+    }
+
+    @Override
+    public Optional<LocalDate> initialAnchor(Stock stock) {
+        if (OVERSEAS_MARKETS.contains(stock.getMarket())) {
+            return Optional.empty(); // 해외는 실행기의 ET 어제 규칙(aaa-infra#91) — 무변경
+        }
+        // SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-007: 진행점이 없는 국내 status의 첫 창은 확정 거래일 상한 C(t)에서 시작한다
+        return Optional.of(
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, stock.getSymbol()));
     }
 }

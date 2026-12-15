@@ -5,6 +5,7 @@ import com.aaa.collector.backfill.BackfillWindowResult;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
 import com.aaa.collector.stock.Stock;
 import java.time.LocalDate;
+import java.util.Optional;
 
 /**
  * {@code data_table} 종류별 fetch/persist 위임 계약 (SPEC-COLLECTOR-BACKFILL-ROUTER-001 §B).
@@ -49,4 +50,18 @@ public interface BackfillRouteHandler {
      * @return 윈도우 수집 결과
      */
     BackfillWindowResult persist(BackfillStatus status, Stock stock, Object fetchDto);
+
+    /**
+     * 진행점이 없는 status의 초기 anchor를 이 {@code data_table}이 직접 정해야 하면 돌려준다(SPEC-COLLECTOR-AFTERMKT-002
+     * REQ-AM2-007).
+     *
+     * <p>기본은 {@link Optional#empty()} — 실행기의 공통 규칙(해외 ET 어제, GROUP_B 상폐일·어제, 그 밖 어제)을 따른다. 해외 종목과
+     * GROUP_B 상폐 종목은 실행기가 이 메서드보다 먼저 처리한다.
+     *
+     * @param stock 대상 종목(국내)
+     * @return 초기 anchor, 공통 규칙을 따르면 {@link Optional#empty()}
+     */
+    default Optional<LocalDate> initialAnchor(Stock stock) {
+        return Optional.empty();
+    }
 }
