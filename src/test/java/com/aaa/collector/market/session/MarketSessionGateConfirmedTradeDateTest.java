@@ -19,6 +19,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -319,5 +321,57 @@ class MarketSessionGateConfirmedTradeDateTest {
                             return rows;
                         });
         return repo;
+    }
+
+    @Nested
+    @DisplayName("첫 캘린더 로드 시도 대기 (REQ-AM2-008)")
+    class FirstCalendarLoadAttempt {
+
+        @Test
+        @DisplayName("시도 종료 전 — 상한까지 기다린 뒤 false")
+        void notFinished_timesOutFalse() {
+            MarketSessionGate gate =
+                    gate(new SimpleMeterRegistry(), kstClock("2026-12-15T07:05:01"));
+
+            assertThat(gate.awaitFirstCalendarLoadAttempt(Duration.ofMillis(20))).isFalse();
+        }
+
+        @Test
+        @DisplayName("시도 종료(캘린더 미로드 포함) 뒤 — 즉시 true")
+        void finished_returnsTrueEvenWithoutCalendar() {
+            MarketSessionGate gate =
+                    gate(new SimpleMeterRegistry(), kstClock("2026-12-15T07:05:01"));
+
+            gate.markCalendarLoadAttemptFinished();
+
+            assertThat(gate.awaitFirstCalendarLoadAttempt(Duration.ofSeconds(5))).isTrue();
+            assertThat(gate.confirmedTradeDate()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("대기 중 인터럽트 — false를 돌려주고 인터럽트 플래그를 복원한다")
+        void interrupted_returnsFalseAndRestoresFlag() throws InterruptedException {
+            // Arrange — 테스트 스레드의 인터럽트 상태를 건드리지 않도록 별도 스레드에서 대기한다
+            MarketSessionGate gate =
+                    gate(new SimpleMeterRegistry(), kstClock("2026-12-15T07:05:01"));
+            AtomicBoolean awaited = new AtomicBoolean(true);
+            AtomicBoolean flagRestored = new AtomicBoolean(false);
+            Thread waiter =
+                    new Thread(
+                            () -> {
+                                Thread.currentThread().interrupt();
+                                awaited.set(
+                                        gate.awaitFirstCalendarLoadAttempt(Duration.ofSeconds(5)));
+                                flagRestored.set(Thread.currentThread().isInterrupted());
+                            });
+
+            // Act
+            waiter.start();
+            waiter.join(5_000L);
+
+            // Assert
+            assertThat(awaited).isFalse();
+            assertThat(flagRestored).isTrue();
+        }
     }
 }

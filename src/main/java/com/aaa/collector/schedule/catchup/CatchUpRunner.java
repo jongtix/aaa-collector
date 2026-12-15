@@ -1,5 +1,7 @@
 package com.aaa.collector.schedule.catchup;
 
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
+import com.aaa.collector.common.gate.MarketOpenGate;
 import com.aaa.collector.macro.MacroExternalScheduler;
 import com.aaa.collector.macro.MacroIndicatorRepository;
 import com.aaa.collector.market.MarketBatchScheduler;
@@ -23,6 +25,7 @@ import com.aaa.collector.stock.fundamental.InvestOpinionScheduler;
 import com.aaa.collector.stock.shortsale.overseas.ShortSaleOverseasScheduler;
 import com.aaa.collector.stock.supply.CreditBalanceScheduler;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -59,6 +62,11 @@ import org.springframework.stereotype.Component;
  * </ol>
  *
  * <p>단위별 try-catch로 격리하여 한 단위 예외가 전체를 막지 않는다(AC-10).
+ *
+ * <p>국내 일봉 체인 단위는 재실행 대상일이 확정 거래일 상한 C(t)라 KRX 캘린더가 필요하다. 캘린더 로드({@code
+ * MarketSessionGateRefresher})와 이 러너는 둘 다 {@link ApplicationReadyEvent} 리스너라 순서가 정해져 있지 않으므로, 체인
+ * 단위만 나머지 단위를 모두 평가한 뒤 첫 캘린더 로드 시도가 끝나기를 상한까지 기다렸다가 평가한다. 시간을 넘기면 계산 불가 건너뜀으로 처리한다
+ * (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008).
  */
 // @MX:ANCHOR: [AUTO] 재시작 후 누락 배치 재실행 진입점
 // @MX:REASON: SPEC-COLLECTOR-CATCHUP-001 — ApplicationReadyEvent 리스너; 8개 스케줄러 fan_in >= 3
@@ -76,8 +84,15 @@ public class CatchUpRunner {
     /** lastLoad 변환 기준 zone — unit.zone과 무관하게 항상 KST 고정 (MA-02, AC-12). */
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
-    private static final List<Market> DOMESTIC_MARKETS =
-            List.of(Market.KOSPI, Market.KOSDAQ, Market.KRX);
+    /**
+     * 국내 일봉 체인 단위의 일봉 신선도 집합 — 국내 종목 시장만 본다. 업종지수({@link Market#KRX}) 행은 17:05 배치가 당일 봉을 쓰므로 섞으면
+     * 07:00 체인 실패를 가린다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008, F8).
+     */
+    private static final List<Market> DOMESTIC_STOCK_MARKETS = List.of(Market.KOSPI, Market.KOSDAQ);
+
+    /** 국내 체인 단위가 첫 캘린더 로드 시도를 기다리는 상한(REQ-AM2-008). 로드는 DB 조회 1회라 정상이면 즉시 끝난다. */
+    static final Duration CALENDAR_LOAD_WAIT = Duration.ofSeconds(60);
+
     private static final List<Market> OVERSEAS_MARKETS =
             List.of(Market.NYSE, Market.NASDAQ, Market.AMEX, Market.US);
 
@@ -105,6 +120,8 @@ public class CatchUpRunner {
     private final CatchUpProperties properties;
     private final Clock clock;
     private final ExpectedFireCalculator calculator;
+    private final MarketOpenGate marketOpenGate;
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
 
     /**
      * 부팅 완료 이벤트 수신 후 별도 Virtual Thread에서 catch-up을 실행한다.
@@ -116,26 +133,60 @@ public class CatchUpRunner {
         Thread.ofVirtual().name("catch-up-runner").start(this::runCatchUp);
     }
 
-    /** catch-up 실행 — 8개 단위를 순차 평가하고 stale 단위를 재실행한다. */
+    /**
+     * catch-up 실행 — 단위를 순차 평가하고 stale 단위를 재실행한다.
+     *
+     * <p>캘린더가 필요 없는 단위를 먼저 평가하고, 캘린더를 기다리는 단위({@link CatchUpUnit#awaitsCalendar()})는 그 뒤에 평가한다 — 다른
+     * 단위가 캘린더 대기에 묶이지 않게 한다(REQ-AM2-008).
+     */
     void runCatchUp() {
         log.info("[catch-up] 누락 배치 점검 시작");
         List<CatchUpUnit> units = buildRegistry();
         Instant now = clock.instant();
 
         for (CatchUpUnit unit : units) {
-            try {
-                CatchUpDecision decision = evaluate(unit, now);
-                if (decision.shouldRun()) {
-                    log.info("[catch-up] batch={} 누락 감지 → 즉시 재실행", unit.name());
-                    runWithTimeout(unit);
-                } else if (log.isDebugEnabled()) {
-                    log.debug("[catch-up] batch={} 재실행 불필요 — {}", unit.name(), decision.reason());
-                }
-            } catch (Exception e) { // NOPMD.AvoidCatchingGenericException — per-unit 격리(AC-10)
-                log.warn("[catch-up] batch={} 처리 중 예외 — 다음 단위로 계속", unit.name(), e);
+            if (!unit.awaitsCalendar()) {
+                processUnit(unit, now, true);
+            }
+        }
+        for (CatchUpUnit unit : units) {
+            if (unit.awaitsCalendar()) {
+                boolean attemptFinished =
+                        marketOpenGate.awaitFirstCalendarLoadAttempt(CALENDAR_LOAD_WAIT);
+                processUnit(unit, clock.instant(), attemptFinished);
             }
         }
         log.info("[catch-up] 누락 배치 점검 완료");
+    }
+
+    /**
+     * 단위 하나를 평가해 재실행 대상이면 실행한다. 예외는 단위 안에서 격리한다(AC-10).
+     *
+     * @param calendarReady 캘린더 대기 단위의 첫 로드 시도 종료 여부(대기하지 않는 단위는 항상 {@code true})
+     */
+    private void processUnit(CatchUpUnit unit, Instant now, boolean calendarReady) {
+        try {
+            CatchUpDecision decision = evaluate(unit, now);
+            if (!decision.shouldRun()) {
+                if (log.isDebugEnabled()) {
+                    log.debug("[catch-up] batch={} 재실행 불필요 — {}", unit.name(), decision.reason());
+                }
+                return;
+            }
+            if (!calendarReady) {
+                // REQ-AM2-008: 대기 시간 초과는 C(t) 계산 불가 건너뜀 — 완료 스탬프를 찍는 진입점을 부르지 않고 카운터로 드러낸다
+                confirmedWriteGuard.recordUnavailableSkip(DomesticConfirmedWriteGuard.PATH_CHAIN);
+                log.warn(
+                        "[catch-up] batch={} 캘린더 첫 로드 시도가 {}초 안에 끝나지 않음 — 재실행 건너뜀",
+                        unit.name(),
+                        CALENDAR_LOAD_WAIT.toSeconds());
+                return;
+            }
+            log.info("[catch-up] batch={} 누락 감지 → 즉시 재실행", unit.name());
+            runWithTimeout(unit);
+        } catch (Exception e) { // NOPMD.AvoidCatchingGenericException — per-unit 격리(AC-10)
+            log.warn("[catch-up] batch={} 처리 중 예외 — 다음 단위로 계속", unit.name(), e);
+        }
     }
 
     /**
@@ -242,9 +293,10 @@ public class CatchUpRunner {
     /**
      * catch-up 단위 레지스트리를 조립한다.
      *
-     * <p>domestic-daily-chain: 3개 lastLoad supplier(일봉·투자자·공매도) — ANY-stale이면 단위 stale(AC-5). 신용잔고는
-     * 체인에서 분리된 독립 트리거이므로 별도 단위(domestic-credit-balance)로 평가한다(SPEC-COLLECTOR-AFTERMKT-001
-     * REQ-AMK-002).
+     * <p>domestic-daily-chain: 3개 lastLoad supplier(일봉·투자자·공매도) — ANY-stale이면 단위 stale(AC-5). 일봉은
+     * 국내 종목 시장(KOSPI·KOSDAQ)만 보고, 재실행은 첫 캘린더 로드 시도 뒤에 평가한다(SPEC-COLLECTOR-AFTERMKT-002
+     * REQ-AM2-008). 신용잔고는 체인에서 분리된 독립 트리거이므로 별도 단위(domestic-credit-balance)로
+     * 평가한다(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002).
      */
     List<CatchUpUnit> buildRegistry() {
         return List.of(
@@ -256,10 +308,11 @@ public class CatchUpRunner {
                         List.of(
                                 () ->
                                         dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(
-                                                DOMESTIC_MARKETS),
+                                                DOMESTIC_STOCK_MARKETS),
                                 investorTrendRepository::findMaxCreatedAt,
                                 shortSaleDomesticRepository::findMaxCreatedAt),
-                        domesticDailyOhlcvScheduler::collectDaily),
+                        domesticDailyOhlcvScheduler::collectDaily,
+                        true),
                 new CatchUpUnit(
                         "domestic-credit-balance",
                         BatchCrons.DOMESTIC_CREDIT_BALANCE_CRON,

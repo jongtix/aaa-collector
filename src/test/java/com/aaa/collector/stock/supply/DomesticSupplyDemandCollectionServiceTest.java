@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -52,8 +53,9 @@ class DomesticSupplyDemandCollectionServiceTest {
                         shortSaleService,
                         creditBalanceService,
                         batchMetrics);
-        // 기본값: 개장일로 설정 — 기존 테스트가 게이트 통과 후 동작을 검증하도록
-        when(marketSessionGate.isOpenDay(TODAY)).thenReturn(true);
+        // 기본값: 개장일로 설정 — 기존 테스트가 게이트 통과 후 동작을 검증하도록.
+        // 게이트를 거치지 않는 진입점(recordChainNonOpenDaySkip) 테스트도 같은 setUp을 쓰므로 lenient로 둔다.
+        lenient().when(marketSessionGate.isOpenDay(TODAY)).thenReturn(true);
     }
 
     private Stock stockOf(String symbol) {
@@ -100,6 +102,26 @@ class DomesticSupplyDemandCollectionServiceTest {
                             anyLong(),
                             anyLong(),
                             anyLong());
+        }
+
+        @Test
+        @DisplayName(
+                "recordChainNonOpenDaySkip — 체인이 휴장일로 건너뛸 때 체인 2라벨만 0-집계 stamp, KIS 수집 0회"
+                        + "(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-004)")
+        void recordChainNonOpenDaySkip_stampsChainLabelsOnly() {
+            service.recordChainNonOpenDaySkip();
+
+            verify(batchMetrics).recordCompletion("domestic-supply-investor", 0L, 0L, 0L, 0L);
+            verify(batchMetrics).recordCompletion("domestic-supply-short-sale", 0L, 0L, 0L, 0L);
+            verify(batchMetrics, never())
+                    .recordCompletion(
+                            eq("domestic-supply-credit-balance"),
+                            anyLong(),
+                            anyLong(),
+                            anyLong(),
+                            anyLong());
+            verify(investorTrendService, never()).collect(any(), any());
+            verify(shortSaleService, never()).collect(any(), any());
         }
     }
 

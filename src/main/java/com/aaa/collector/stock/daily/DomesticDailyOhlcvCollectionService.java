@@ -1,6 +1,8 @@
 package com.aaa.collector.stock.daily;
 
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
@@ -47,6 +49,10 @@ import org.springframework.web.client.RestClientException;
  *
  * <p>REQ-INSERT-002: 행 검증(isValid) 시 파싱된 결과를 {@link ParsedOhlcvRow}로 반환하여, 불일치 탐지·JDBC 바인딩이 재파싱 없이
  * 재사용한다 (W-1 불변식).
+ *
+ * <p>저장 가드(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005): 일일·백필 모든 쓰기 지점에서 {@link
+ * DomesticConfirmedWriteGuard}로 당일 행과 확정 거래일 상한 C(t)보다 늦은 행을 버린다. 조회 직전 C를 조회 시점 상한으로 잡고, 쓰기 직전 C와
+ * 작은 쪽을 쓴다.
  */
 @Slf4j
 @Service
@@ -87,13 +93,19 @@ public class DomesticDailyOhlcvCollectionService {
      */
     private final WarningCountingOhlcvInserter ohlcvInserter;
 
+    /** 당일·미확정 행 저장 가드 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005). */
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
+
     /**
      * 국내 일봉 수집을 실행하고 집계 결과를 반환한다.
      *
-     * @param today 수집 기준일 (일반적으로 오늘 날짜)
+     * <p>조회 기간은 {@code [tradeDate − 14일, tradeDate]}다. 일일 체인은 대상일로 확정 거래일 상한 C(t)를 넘긴다
+     * (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-003).
+     *
+     * @param tradeDate 조회 종료일(대상 거래일)
      * @return 시도/성공/skip 종목 수 집계
      */
-    public CollectionResult collect(LocalDate today) {
+    public CollectionResult collect(LocalDate tradeDate) {
         // REQ-BATCH3-024: per-stock 대상은 STOCK+ETF+ETN+COMMODITY — INDEX 헛호출 제거 (StockRepository
         // 계층에서 캡슐화, SPEC-COLLECTOR-ASSETSCOPE-001 REQ-ASSETSCOPE-001)
         List<Stock> activeStocks = stockRepository.findAllActiveTradable();
@@ -117,7 +129,7 @@ public class DomesticDailyOhlcvCollectionService {
             return new CollectionResult(total, 0, total);
         }
 
-        LocalDate fromDate = today.minusDays(LOOKBACK_CALENDAR_DAYS);
+        LocalDate fromDate = tradeDate.minusDays(LOOKBACK_CALENDAR_DAYS);
 
         AtomicInteger succeeded = new AtomicInteger();
         AtomicInteger skipped = new AtomicInteger();
@@ -128,7 +140,9 @@ public class DomesticDailyOhlcvCollectionService {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (Stock stock : activeStocks) {
                 executor.submit(
-                        () -> collectStock(stock, session, fromDate, today, succeeded, skipped));
+                        () ->
+                                collectStock(
+                                        stock, session, fromDate, tradeDate, succeeded, skipped));
             }
         } // close() blocks until all submitted tasks complete
 
@@ -145,9 +159,17 @@ public class DomesticDailyOhlcvCollectionService {
 
         String symbol = stock.getSymbol();
         try {
+            LocalDate fetchCeiling =
+                    confirmedWriteGuard.requireCeiling(
+                            DomesticConfirmedWriteGuard.PATH_CHAIN, symbol);
             KisDailyOhlcvResponse response = fetch(session, symbol, fromDate, toDate);
-            saveValidRows(stock, symbol, response);
+            saveValidRows(
+                    stock, symbol, response, fetchCeiling, DomesticConfirmedWriteGuard.PATH_CHAIN);
             succeeded.incrementAndGet();
+
+        } catch (ConfirmedTradeDateUnavailableException e) {
+            // REQ-AM2-006: C(t) 계산 불가 — 이 종목은 쓰지 않는다(가드가 카운터·로그를 남겼다)
+            skipped.incrementAndGet();
 
         } catch (KisRateLimitException | RestClientException e) {
             // REQ-KISGATE-022: retryable 재시도 소진 → graceful skip (기존 BatchResult.skip 등가 종단 동작)
@@ -202,8 +224,17 @@ public class DomesticDailyOhlcvCollectionService {
             Stock stock, LeaseSession session, LocalDate from, LocalDate to)
             throws InterruptedException {
         String symbol = stock.getSymbol();
+        LocalDate fetchCeiling =
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, symbol);
         KisDailyOhlcvResponse response = fetch(session, symbol, from, to);
-        List<ParsedOhlcvRow> validRows = saveValidRows(stock, symbol, response);
+        List<ParsedOhlcvRow> validRows =
+                saveValidRows(
+                        stock,
+                        symbol,
+                        response,
+                        fetchCeiling,
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL);
         if (validRows.isEmpty()) {
             return BackfillWindowResult.EMPTY;
         }
@@ -259,16 +290,28 @@ public class DomesticDailyOhlcvCollectionService {
     }
 
     /**
-     * 검증 통과 행을 멱등 적재하고 그 행들을 반환한다.
+     * 검증 통과 행 중 저장 가드를 통과한 행을 멱등 적재하고 그 행들을 반환한다.
      *
      * <p>당일 경로({@link #collectStock})는 반환값을 무시하고, 백필 경로({@link #collectWindow})는 최소 거래일·행 수 도출에
      * 사용한다 — 동일 검증·매핑·적재 경로를 공유한다(REQ-BACKFILL-002).
      *
-     * @return 적재한 검증 통과 행 목록 (없으면 빈 목록)
+     * @param fetchCeiling 조회 직전에 잡은 상한 C(t)
+     * @param path 저장 가드 경로 라벨
+     * @return 적재한 행 목록 (없으면 빈 목록)
      */
     private List<ParsedOhlcvRow> saveValidRows(
-            Stock stock, String symbol, KisDailyOhlcvResponse response) {
-        List<ParsedOhlcvRow> validRows = filterAndValidate(stock, symbol, response);
+            Stock stock,
+            String symbol,
+            KisDailyOhlcvResponse response,
+            LocalDate fetchCeiling,
+            String path) {
+        List<ParsedOhlcvRow> validRows =
+                confirmedWriteGuard.retainConfirmed(
+                        filterAndValidate(stock, symbol, response),
+                        ParsedOhlcvRow::tradeDate,
+                        fetchCeiling,
+                        path,
+                        symbol);
         if (validRows.isEmpty()) {
             return validRows;
         }
@@ -300,10 +343,20 @@ public class DomesticDailyOhlcvCollectionService {
             LocalDate from, LocalDate anchor, Stock stock, LeaseSession session)
             throws InterruptedException {
         String symbol = stock.getSymbol();
+        LocalDate fetchCeiling =
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, symbol);
         KisDailyOhlcvResponse response = fetch(session, symbol, from, anchor);
         int rawRowCount = rawRowCount(response);
         LocalDate rawOldest = rawOldestTradeDate(response);
-        List<ParsedOhlcvRow> validRows = filterAndValidate(stock, symbol, response);
+        // REQ-AM2-005: 조회 시점 상한으로 미확정 행을 fetch DTO에서 뺀다(rawRowCount·rawOldest는 원본 그대로 — 종료 판정 입력)
+        List<ParsedOhlcvRow> validRows =
+                confirmedWriteGuard.retainConfirmed(
+                        filterAndValidate(stock, symbol, response),
+                        ParsedOhlcvRow::tradeDate,
+                        fetchCeiling,
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL,
+                        symbol);
         if (validRows.isEmpty()) {
             return new DomesticDailyOhlcvFetch(List.of(), null, 0, rawRowCount, rawOldest);
         }
@@ -400,8 +453,18 @@ public class DomesticDailyOhlcvCollectionService {
             }
             return BackfillWindowResult.EMPTY;
         }
+        // REQ-AM2-005: 쓰기 시점 C(t)로 다시 거른다 — 조회 단계 상한과 합쳐 min(조회 시점 C, 쓰기 시점 C)가 된다.
+        // 계산 불가면 예외로 트랜잭션을 되돌린다(진행점 불변, 다음 회차 재시도).
+        List<ParsedOhlcvRow> rows =
+                confirmedWriteGuard.retainConfirmed(
+                        fetch.rows(),
+                        ParsedOhlcvRow::tradeDate,
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL,
+                        stock.getSymbol());
         // REQ-INSERT-004: ParsedOhlcvRow를 직접 바인딩 — fmt 파라미터 불필요
-        ohlcvInserter.insertBatch(stock.getId(), fetch.rows(), WatermarkSeries.DAILY_OHLCV_KRX);
+        if (!rows.isEmpty()) {
+            ohlcvInserter.insertBatch(stock.getId(), rows, WatermarkSeries.DAILY_OHLCV_KRX);
+        }
         // SPEC-COLLECTOR-BACKFILL-006: rawRowCount(원본 행수)를 GROUP_A 종료 입력으로 전달. rowCount(저장 행수) 보존.
         return new BackfillWindowResult(
                 fetch.oldestTradeDate(), fetch.rowCount(), fetch.rawRowCount());

@@ -3,6 +3,8 @@ package com.aaa.collector.stock.supply;
 import com.aaa.collector.backfill.AnchorCorrectionResult;
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
@@ -40,6 +42,9 @@ import org.springframework.web.client.RestClientException;
  * <p>침묵 드롭(REQ-OBSV-023): 검증 통과 행들을 {@link InvestorTrendInserter}로 종목별 배치 삽입한다 — 인서터가 JDBC 경고 체인에서
  * 비-중복 드롭을 캡처하고 {@link com.aaa.collector.observability.BatchMetrics}에 기록한다. 본 서비스는 도메인 검증·매핑·skip
  * 집계만 담당한다.
+ *
+ * <p>저장 가드(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005): 일일·백필 모든 쓰기 지점에서 {@link
+ * DomesticConfirmedWriteGuard}로 당일 행과 확정 거래일 상한 C(t)보다 늦은 행을 버린다.
  */
 @Slf4j
 @Service
@@ -85,6 +90,9 @@ public class InvestorTrendCollectionService {
     private final KeyLeaseRegistry keyLeaseRegistry;
     private final BackfillWindowAdvancer windowAdvancer;
 
+    /** 당일·미확정 행 저장 가드 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005). */
+    private final DomesticConfirmedWriteGuard confirmedWriteGuard;
+
     /**
      * 투자자 매매동향 수집을 실행하고 집계 결과를 반환한다 (활성종목 자체 조회).
      *
@@ -98,11 +106,14 @@ public class InvestorTrendCollectionService {
     /**
      * 투자자 매매동향 수집을 실행하고 집계 결과를 반환한다 (활성종목 외부 주입 — 통합 진입점이 1회 조회를 공유).
      *
-     * @param today 수집 기준일
+     * <p>기준일({@code FID_INPUT_DATE_1})은 {@code tradeDate}다. 일일 체인은 확정 거래일 상한 C(t)를 넘긴다 — 과거 영업일 기준일
+     * 조회는 장 시간과 무관하게 성공한다(api-specs/kis/03, SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-003).
+     *
+     * @param tradeDate 수집 기준일(대상 거래일)
      * @param activeStocks 활성 관심종목 목록
      * @return 시도/성공/skip 종목 수 집계
      */
-    public SupplyDemandResult collect(LocalDate today, List<Stock> activeStocks) {
+    public SupplyDemandResult collect(LocalDate tradeDate, List<Stock> activeStocks) {
         if (activeStocks.isEmpty()) {
             log.info("[investor-trend] 수집 대상 없음 — activeStocks=0");
             return new SupplyDemandResult(0, 0, 0);
@@ -121,7 +132,7 @@ public class InvestorTrendCollectionService {
             return new SupplyDemandResult(total, 0, total);
         }
 
-        LocalDate windowStart = today.minusDays(LOOKBACK_CALENDAR_DAYS);
+        LocalDate windowStart = tradeDate.minusDays(LOOKBACK_CALENDAR_DAYS);
         AtomicInteger succeeded = new AtomicInteger();
         AtomicInteger skipped = new AtomicInteger();
 
@@ -129,7 +140,14 @@ public class InvestorTrendCollectionService {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (Stock stock : activeStocks) {
                 executor.submit(
-                        () -> collectStock(stock, session, today, windowStart, succeeded, skipped));
+                        () ->
+                                collectStock(
+                                        stock,
+                                        session,
+                                        tradeDate,
+                                        windowStart,
+                                        succeeded,
+                                        skipped));
             }
         }
 
@@ -160,6 +178,9 @@ public class InvestorTrendCollectionService {
             throws InterruptedException {
         String symbol = stock.getSymbol();
         LocalDate effectiveAnchor = anchor;
+        LocalDate fetchCeiling =
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, symbol);
 
         KisInvestorTrendResponse response = fetch(session, symbol, effectiveAnchor);
         int attempts = 0;
@@ -182,7 +203,15 @@ public class InvestorTrendCollectionService {
 
         LocalDate windowStart = effectiveAnchor.minusDays(LOOKBACK_CALENDAR_DAYS);
         List<InvestorTrend> validEntities =
-                saveValidRows(stock, symbol, response, effectiveAnchor, windowStart);
+                saveValidRows(
+                        stock,
+                        symbol,
+                        response,
+                        new WriteScope(
+                                effectiveAnchor,
+                                windowStart,
+                                fetchCeiling,
+                                DomesticConfirmedWriteGuard.PATH_BACKFILL));
         if (validEntities.isEmpty()) {
             return BackfillWindowResult.EMPTY;
         }
@@ -197,16 +226,31 @@ public class InvestorTrendCollectionService {
     private void collectStock(
             Stock stock,
             KeyLeaseRegistry.LeaseSession session,
-            LocalDate today,
+            LocalDate tradeDate,
             LocalDate windowStart,
             AtomicInteger succeeded,
             AtomicInteger skipped) {
 
         String symbol = stock.getSymbol();
         try {
-            KisInvestorTrendResponse response = fetch(session, symbol, today);
-            saveValidRows(stock, symbol, response, today, windowStart); // 반환값 무시 — 당일 경로
+            LocalDate fetchCeiling =
+                    confirmedWriteGuard.requireCeiling(
+                            DomesticConfirmedWriteGuard.PATH_CHAIN, symbol);
+            KisInvestorTrendResponse response = fetch(session, symbol, tradeDate);
+            saveValidRows( // 반환값 무시 — 당일 경로
+                    stock,
+                    symbol,
+                    response,
+                    new WriteScope(
+                            tradeDate,
+                            windowStart,
+                            fetchCeiling,
+                            DomesticConfirmedWriteGuard.PATH_CHAIN));
             succeeded.incrementAndGet();
+
+        } catch (ConfirmedTradeDateUnavailableException e) {
+            // REQ-AM2-006: C(t) 계산 불가 — 이 종목은 쓰지 않는다(가드가 카운터·로그를 남겼다)
+            skipped.incrementAndGet();
 
         } catch (KisRateLimitException | RestClientException e) {
             // REQ-KISGATE-022: retryable 재시도 소진 → graceful skip
@@ -327,16 +371,19 @@ public class InvestorTrendCollectionService {
      * <p>당일 경로({@link #collectStock})는 반환값을 무시하고, 백필 경로({@link #collectWindow})는 최소 거래일·행 수 도출에
      * 사용한다 — 동일 매핑·검증·적재 경로를 공유한다(REQ-BACKFILL-002).
      *
+     * @param scope 윈도우 상단·하단과 저장 가드 입력(조회 시점 상한·경로)
      * @return 적재한 검증 통과 엔티티 목록 (없으면 빈 목록)
      */
     private List<InvestorTrend> saveValidRows(
-            Stock stock,
-            String symbol,
-            KisInvestorTrendResponse response,
-            LocalDate today,
-            LocalDate windowStart) {
+            Stock stock, String symbol, KisInvestorTrendResponse response, WriteScope scope) {
         List<InvestorTrend> validEntities =
-                collectValidEntities(stock, symbol, response, today, windowStart);
+                confirmedWriteGuard.retainConfirmed(
+                        collectValidEntities(
+                                stock, symbol, response, scope.windowEnd(), scope.windowStart()),
+                        InvestorTrend::getTradeDate,
+                        scope.fetchCeiling(),
+                        scope.path(),
+                        symbol);
         if (validEntities.isEmpty()) {
             return validEntities;
         }
@@ -365,6 +412,9 @@ public class InvestorTrendCollectionService {
             throws InterruptedException {
         String symbol = stock.getSymbol();
         LocalDate effectiveAnchor = anchor;
+        LocalDate fetchCeiling =
+                confirmedWriteGuard.requireCeiling(
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL, symbol);
 
         KisInvestorTrendResponse response = fetch(session, symbol, effectiveAnchor);
         int attempts = 0;
@@ -386,8 +436,14 @@ public class InvestorTrendCollectionService {
         }
 
         LocalDate windowStart = effectiveAnchor.minusDays(BACKFILL_LOOKBACK_CALENDAR_DAYS);
+        // REQ-AM2-005: 조회 시점 상한으로 미확정 행을 fetch DTO에서 뺀다
         List<InvestorTrend> validEntities =
-                collectValidEntities(stock, symbol, response, effectiveAnchor, windowStart);
+                confirmedWriteGuard.retainConfirmed(
+                        collectValidEntities(stock, symbol, response, effectiveAnchor, windowStart),
+                        InvestorTrend::getTradeDate,
+                        fetchCeiling,
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL,
+                        symbol);
         if (validEntities.isEmpty()) {
             return new InvestorTrendFetch(List.of(), null, 0);
         }
@@ -420,9 +476,29 @@ public class InvestorTrendCollectionService {
             }
             return BackfillWindowResult.EMPTY;
         }
-        inserter.insertBatch(fetch.rows());
+        // REQ-AM2-005: 쓰기 시점 C(t)로 다시 거른다. 계산 불가면 예외로 트랜잭션을 되돌린다(진행점 불변)
+        List<InvestorTrend> rows =
+                confirmedWriteGuard.retainConfirmed(
+                        fetch.rows(),
+                        InvestorTrend::getTradeDate,
+                        DomesticConfirmedWriteGuard.PATH_BACKFILL,
+                        stock.getSymbol());
+        if (!rows.isEmpty()) {
+            inserter.insertBatch(rows);
+        }
         return new BackfillWindowResult(fetch.oldestTradeDate(), fetch.rowCount());
     }
+
+    /**
+     * 한 번의 적재에 쓰는 윈도우와 저장 가드 입력 묶음.
+     *
+     * @param windowEnd 윈도우 상단(기준일)
+     * @param windowStart 윈도우 하단
+     * @param fetchCeiling 조회 직전에 잡은 상한 C(t)
+     * @param path 저장 가드 경로 라벨
+     */
+    private record WriteScope(
+            LocalDate windowEnd, LocalDate windowStart, LocalDate fetchCeiling, String path) {}
 
     /**
      * 검증 통과 시 엔티티를 반환한다. 검증 실패 시 {@code null}(로그 후). 숫자 파싱 실패 시 {@link NumberFormatException} 전파.

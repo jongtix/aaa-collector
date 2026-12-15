@@ -1,6 +1,7 @@
 package com.aaa.collector.stock.daily;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -15,6 +16,9 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedTradeDateUnavailableException;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
+import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.kis.KisRateLimitException;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
@@ -30,6 +34,7 @@ import com.aaa.collector.stock.enums.Market;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -82,7 +87,8 @@ class DomesticDailyOhlcvCollectionServiceTest {
                         guardedKisExecutor,
                         keyLeaseRegistry,
                         mismatchDetector,
-                        ohlcvInserter);
+                        ohlcvInserter,
+                        ConfirmedWriteGuardFixtures.permissive());
     }
 
     private Stock stockOf(String symbol) {
@@ -1189,6 +1195,183 @@ class DomesticDailyOhlcvCollectionServiceTest {
             assertThat(result.oldestTradeDate()).isNull();
             assertThat(result.rowCount()).isZero();
             verify(ohlcvInserter, never()).insertBatch(any(), any(), any(WatermarkSeries.class));
+        }
+    }
+
+    @Nested
+    @DisplayName("저장 가드 — 당일·미확정 행 폐기 (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-005, AC-AM2-005)")
+    class ConfirmedWriteGuard {
+
+        /** C(t) = 2026-12-14(월). */
+        private static final LocalDate C = LocalDate.of(2026, 12, 14);
+
+        /** 오늘 = 2026-12-16(수) — C+1(12-15)과 오늘(12-16)을 구분하려고 C보다 이틀 뒤로 둔다. */
+        private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 16, 7, 0);
+
+        private FixedConfirmedTradeDateGate gate;
+        private DomesticDailyOhlcvCollectionService guarded;
+
+        @BeforeEach
+        void setUpGuarded() {
+            gate = new FixedConfirmedTradeDateGate(C);
+            guarded =
+                    new DomesticDailyOhlcvCollectionService(
+                            stockRepository,
+                            guardedKisExecutor,
+                            new KeyLeaseRegistry(healthyKeySelector),
+                            mismatchDetector,
+                            ohlcvInserter,
+                            ConfirmedWriteGuardFixtures.of(gate, NOW));
+        }
+
+        private KisDailyOhlcvResponse fourRows() {
+            return stubResponse(
+                    List.of(
+                            validRow("20261216"),
+                            validRow("20261215"),
+                            validRow("20261214"),
+                            validRow("20261211")));
+        }
+
+        private void stubFetch(KisDailyOhlcvResponse response) throws InterruptedException {
+            when(guardedKisExecutor.execute(
+                            any(LeaseSession.class),
+                            any(),
+                            anyString(),
+                            eq(KisDailyOhlcvResponse.class)))
+                    .thenReturn(response);
+        }
+
+        @SuppressWarnings("unchecked")
+        private List<LocalDate> insertedDates() {
+            ArgumentCaptor<List<ParsedOhlcvRow>> rows = ArgumentCaptor.forClass(List.class);
+            verify(ohlcvInserter).insertBatch(any(), rows.capture(), any(WatermarkSeries.class));
+            return rows.getValue().stream().map(ParsedOhlcvRow::tradeDate).toList();
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — C−1·C 행만 INSERT, C+1·오늘 행은 버린다")
+        @SuppressWarnings("unchecked")
+        void collect_insertsConfirmedRowsOnly() throws Exception {
+            // Arrange
+            when(stockRepository.findAllActiveTradable()).thenReturn(List.of(stockOf("005930")));
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            ArgumentCaptor<Function<UriBuilder, URI>> uriCaptor =
+                    ArgumentCaptor.forClass(Function.class);
+            when(guardedKisExecutor.execute(
+                            any(LeaseSession.class),
+                            uriCaptor.capture(),
+                            anyString(),
+                            eq(KisDailyOhlcvResponse.class)))
+                    .thenReturn(fourRows());
+
+            // Act
+            CollectionResult result = guarded.collect(C);
+
+            // Assert — 조회 종료일 = 대상일 C, 저장 = C 이하·오늘 미만
+            URI built = uriCaptor.getValue().apply(UriComponentsBuilder.newInstance());
+            assertThat(built.toString()).contains("FID_INPUT_DATE_2=20261214");
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+            assertThat(result.succeeded()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("일일 체인 collect — 조회 중 C(t) 계산 불가면 그 종목은 skip, INSERT 0")
+        void collect_ceilingUnavailable_skipsStock() {
+            when(stockRepository.findAllActiveTradable()).thenReturn(List.of(stockOf("005930")));
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            gate.setConfirmedTradeDate(null);
+
+            CollectionResult result = guarded.collect(C);
+
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.succeeded()).isZero();
+            verify(ohlcvInserter, never()).insertBatch(any(), any(), any(WatermarkSeries.class));
+        }
+
+        @Test
+        @DisplayName("백필 fetchWindow — C+1·오늘 행을 fetch DTO에서 뺀다(rawRowCount는 원본 그대로)")
+        void fetchWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            DomesticDailyOhlcvFetch fetch =
+                    guarded.fetchWindow(
+                            C.minusDays(150),
+                            C,
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession());
+
+            assertThat(fetch.rows())
+                    .extracting(ParsedOhlcvRow::tradeDate)
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+            assertThat(fetch.rawRowCount()).isEqualTo(4);
+            assertThat(fetch.oldestTradeDate()).isEqualTo(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C로 다시 걸러 C 이후 행을 INSERT하지 않는다")
+        void persistWindow_refiltersAtWriteTime() {
+            // Arrange — 조회 시점보다 쓰기 시점 C가 이른 경우(캘린더 변경)
+            gate.setConfirmedTradeDate(LocalDate.of(2026, 12, 11));
+            DomesticDailyOhlcvFetch fetch =
+                    new DomesticDailyOhlcvFetch(
+                            List.of(parsed("2026-12-14"), parsed("2026-12-11")),
+                            LocalDate.of(2026, 12, 11),
+                            2,
+                            2);
+
+            // Act
+            guarded.persistWindow(stockOf("005930"), fetch);
+
+            // Assert
+            assertThat(insertedDates()).containsExactly(LocalDate.of(2026, 12, 11));
+        }
+
+        @Test
+        @DisplayName("백필 persistWindow — 쓰기 시점 C(t) 계산 불가면 예외로 막고 INSERT 0")
+        void persistWindow_ceilingUnavailable_throws() {
+            gate.setConfirmedTradeDate(null);
+            DomesticDailyOhlcvFetch fetch =
+                    new DomesticDailyOhlcvFetch(
+                            List.of(parsed("2026-12-11")), LocalDate.of(2026, 12, 11), 1, 1);
+
+            assertThatThrownBy(() -> guarded.persistWindow(stockOf("005930"), fetch))
+                    .isInstanceOf(ConfirmedTradeDateUnavailableException.class);
+            verify(ohlcvInserter, never()).insertBatch(any(), any(), any(WatermarkSeries.class));
+        }
+
+        @Test
+        @DisplayName("레거시 collectWindow — 같은 가드로 C 이후 행을 저장하지 않는다")
+        void collectWindow_dropsUnconfirmedRows() throws Exception {
+            when(healthyKeySelector.selectHealthy()).thenReturn(List.of(ISA));
+            stubFetch(fourRows());
+
+            BackfillWindowResult result =
+                    guarded.collectWindow(
+                            stockOf("005930"),
+                            new KeyLeaseRegistry(healthyKeySelector).openSession(),
+                            C.minusDays(150),
+                            C);
+
+            assertThat(insertedDates())
+                    .containsExactlyInAnyOrder(
+                            LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 11));
+            assertThat(result.rowCount()).isEqualTo(2);
+        }
+
+        private ParsedOhlcvRow parsed(String isoDate) {
+            return new ParsedOhlcvRow(
+                    LocalDate.parse(isoDate),
+                    new BigDecimal("74000"),
+                    new BigDecimal("76000"),
+                    new BigDecimal("73000"),
+                    new BigDecimal("75000"),
+                    1_000_000L,
+                    75_000_000_000L);
         }
     }
 }

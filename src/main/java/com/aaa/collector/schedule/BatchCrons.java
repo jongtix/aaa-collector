@@ -1,35 +1,33 @@
 package com.aaa.collector.schedule;
 
-import java.time.LocalTime;
-
 /**
  * 8개 배치 단위의 cron·zone 공유 상수 (SPEC-COLLECTOR-CATCHUP-001 T1).
  *
  * <p>단일 소스 원칙: {@code @Scheduled} 어노테이션과 {@link com.aaa.collector.schedule.catchup.CatchUpRunner}
  * 레지스트리가 동일 값을 참조하여 드리프트를 원천 제거한다(AC-14).
  *
- * <p>인스턴스화 불필요 — cron·zone 상수는 {@code public static final String}이고, 국내 데이터 확정 시각만 {@link
- * LocalTime}이다.
+ * <p>인스턴스화 불필요 — cron·zone 상수는 {@code public static final String}이고, 국내 일봉 실행 시각·공유 게이지 기준 시각의 시·분만
+ * {@code int}다.
  */
 @SuppressWarnings("PMD.AvoidDuplicateLiterals") // zone 문자열 "Asia/Seoul"은 단일 소스 원칙 구현을 위해 의도적으로 반복
 public final class BatchCrons {
 
     // ─── domestic-daily-chain ────────────────────────────────────────────────
-    // @MX:NOTE: [AUTO] 19:00→21:00 이동 — SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001(D-1, D-3).
-    // KRX 애프터마켓(16:00~20:00) 거래가 정규 일봉에 반영된 뒤 수집하려고 애프터마켓 종료 후 21:00으로 옮겼다. 21:00은
-    // 작업값이다 — 실측 정착 시각 + 15분이 21:00을 넘으면 체인 cron과 데이터 확정 시각을 함께 옮긴다(REQ-AMK-009).
-    // 시·분은 아래 두 상수 한 곳에서만 정의하고 체인 cron·데이터 확정 시각·KRX 커버리지 cron을 모두 여기서 파생한다
-    // (REQ-AMK-003, REQ-AMK-007). 커버리지 cron({@code market.session.CoverageRefresher})이 읽으므로
-    // public이다.
-    /** 국내 일봉 체인 발화 시(KST) — 체인 cron·데이터 확정 시각·KRX 커버리지 cron의 단일 소스. */
-    public static final int DOMESTIC_DAILY_CHAIN_HOUR = 21;
+    // @MX:NOTE: [AUTO] 21:00→다음 개장일 07:00 이동 — SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002(D-1, D-3).
+    // KIS 국내 일봉은 16:05부터 애프터마켓 마지막 체결가를 종가로 보여 주다가 다음 개장일 아침에 정규장 값으로 되돌아온다(복귀,
+    // 12-14 관측 05:35). 21:00은 복귀 전이라 체인을 다음 개장일 07:00으로 옮기고, 대상일은 확정 거래일 상한 C(t)(직전 개장일)다.
+    // 07:00은 작업값이다 — 배포 전 확정 게이트(REQ-AM2-015)에서 복귀 틱 + 15분이 07:00을 넘는 실행일 유형이 나오면 OQ-1로 올린다.
+    // 시·분은 아래 두 상수 한 곳에서만 정의하고 체인 cron·C(t) 계산(market.session)·KRX 커버리지 cron·캐치업·실행 레지스트리가
+    // 모두 여기서 파생한다. market 패키지가 컴파일 타임 int 상수로 읽으므로 의존 간선이 생기지 않는다(MdcArchitectureTest).
+    /** 국내 일봉 실행 시각 T(R)의 시(KST) — 체인 cron·C(t)·KRX 커버리지 cron의 단일 소스(REQ-AM2-002). */
+    public static final int DOMESTIC_DAILY_CHAIN_HOUR = 7;
 
-    /** 국내 일봉 체인 발화 분(KST) — {@link #DOMESTIC_DAILY_CHAIN_HOUR}와 짝을 이룬다. */
+    /** 국내 일봉 실행 시각 T(R)의 분(KST) — {@link #DOMESTIC_DAILY_CHAIN_HOUR}와 짝을 이룬다. */
     public static final int DOMESTIC_DAILY_CHAIN_MINUTE = 0;
 
     /**
-     * 국내 일봉 체인 cron — 평일 21:00 KST(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001). 컴파일 타임 상수라
-     * {@code @Scheduled}에 그대로 쓸 수 있다.
+     * 국내 일봉 체인 cron — 평일 07:00 KST(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002). 컴파일 타임 상수라
+     * {@code @Scheduled}에 그대로 쓸 수 있다. 휴장일 판정은 진입점이 캘린더로 한다(REQ-AM2-004).
      */
     public static final String DOMESTIC_DAILY_CHAIN_CRON =
             "0 " + DOMESTIC_DAILY_CHAIN_MINUTE + " " + DOMESTIC_DAILY_CHAIN_HOUR + " * * MON-FRI";
@@ -37,30 +35,12 @@ public final class BatchCrons {
     /** 국내 일봉 배치 zone. */
     public static final String DOMESTIC_DAILY_CHAIN_ZONE = "Asia/Seoul";
 
-    /**
-     * 국내 데이터 확정 시각(KST) — 체인 cron 발화 시각과 같은 시·분(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-003). 이 시각 이전에는
-     * 당일 국내 일봉·수급이 아직 적재되지 않았다고 본다. zone은 {@link #DOMESTIC_DAILY_CHAIN_ZONE}이다.
-     */
-    public static final LocalTime DOMESTIC_DATA_CONFIRMED_TIME =
-            LocalTime.of(DOMESTIC_DAILY_CHAIN_HOUR, DOMESTIC_DAILY_CHAIN_MINUTE);
-
-    // ─── domestic-daily run time T(R) / shared expected gauge base ───────────
-    // @MX:NOTE: [AUTO] SPEC-COLLECTOR-AFTERMKT-002 M1 — 국내 일봉 실행 시각 T(R)(07:00)과 공유 게이지 기준
-    // 시각(21:00)을
-    // 체인 시·분 상수에서 떼어 냈다(REQ-AM2-002, REQ-AM2-010). 체인 cron은 대상일·저장 가드(M2)와 함께 옮겨야 안전하므로 이 커밋에서는
-    // 21:00에 둔다 — M2가 체인 시·분을 T(R)로 옮기고 이 두 상수를 하나로 합친다. 시·분은 컴파일 타임 int 상수라 market 패키지가 읽어도
-    // 의존 간선이 생기지 않는다(MdcArchitectureTest).
-    /**
-     * 국내 일봉 실행 시각 T(R)의 시(KST) — 확정 거래일 상한 C(t) 계산의 단일 소스(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-002).
-     */
-    public static final int DOMESTIC_DAILY_RUN_HOUR = 7;
-
-    /** 국내 일봉 실행 시각 T(R)의 분(KST) — {@link #DOMESTIC_DAILY_RUN_HOUR}와 짝을 이룬다. */
-    public static final int DOMESTIC_DAILY_RUN_MINUTE = 0;
-
+    // ─── shared expected gauge base ──────────────────────────────────────────
+    // @MX:NOTE: [AUTO] 공유 게이지 기준 시각(21:00)은 체인 시각과 독립이다 — SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-010.
+    // B-8·C-1·C-3·C-4가 이 기준으로 발화 시점을 유지한다. 체인 시·분을 바꿔도 이 두 상수는 움직이지 않는다.
     /**
      * 공유 기대 게이지({@code aaa_collector_expected_watermark_seconds{market="domestic"}}) 기준 시(KST) — 체인
-     * 실행 시각과 독립이다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-010). B-8·C-1·C-3·C-4가 이 기준으로 발화 시점을 유지한다.
+     * 실행 시각과 독립이다(SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-010).
      */
     public static final int DOMESTIC_SHARED_EXPECTED_HOUR = 21;
 
@@ -69,7 +49,7 @@ public final class BatchCrons {
 
     // ─── domestic-credit-balance ─────────────────────────────────────────────
     // @MX:NOTE: [AUTO] 신용잔고는 일봉 체인에서 떼어 낸 독립 트리거 — SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002(D-2).
-    // 신용잔고 TR은 결제 지연(T+2~3)으로 애프터마켓 영향이 없어 체인이 21:00으로 옮겨도 19:00에 머문다. 체인 cron과
+    // 신용잔고 TR은 결제 지연(T+2~3)으로 애프터마켓 영향이 없어 체인이 옮겨져도 19:00에 머문다. 체인 cron과
     // 별도 상수로 두어 체인 이동이 신용잔고를 끌고 가지 않게 한다.
     /** 국내 신용잔고 독립 배치 cron — 평일 19:00 KST(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-002). */
     public static final String DOMESTIC_CREDIT_BALANCE_CRON = "0 0 19 * * MON-FRI";

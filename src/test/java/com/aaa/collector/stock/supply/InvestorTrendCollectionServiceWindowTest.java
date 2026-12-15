@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.aaa.collector.backfill.BackfillWindowAdvancer;
 import com.aaa.collector.backfill.BackfillWindowResult;
+import com.aaa.collector.common.gate.ConfirmedWriteGuardFixtures;
 import com.aaa.collector.kis.gate.GuardedKisExecutor;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry;
 import com.aaa.collector.kis.gate.KeyLeaseRegistry.LeaseSession;
@@ -70,7 +71,8 @@ class InvestorTrendCollectionServiceWindowTest {
                         inserter,
                         guardedKisExecutor,
                         keyLeaseRegistry,
-                        windowAdvancer);
+                        windowAdvancer,
+                        ConfirmedWriteGuardFixtures.permissive());
     }
 
     private Stock stockOf(String symbol) {
@@ -215,7 +217,8 @@ class InvestorTrendCollectionServiceWindowTest {
                             inserter,
                             guardedKisExecutor,
                             new KeyLeaseRegistry(healthyKeySelector),
-                            spyAdvancer);
+                            spyAdvancer,
+                            ConfirmedWriteGuardFixtures.permissive());
 
             // ANCHOR=2026-06-13, rt_cd=2 → effectiveAnchor → 2026-06-12.
             // 두 번째 호출 시 윈도우: 2026-06-12 이전 14일 이내 날짜만 유효.
