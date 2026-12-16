@@ -34,10 +34,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * ETN·COMMODITY가 전부 KOSPI 시장이라 시장 필터로 자동 배제되어 실질적으로 STOCK·ETF만 반환한다. 밀도가 검증되지 않은 다른 시리즈는 커버리지 룰을
  * 만들지 않는다(CR-02).
  *
- * <p>패키지 위치: {@code market.session} — {@link MarketSessionGate}/{@link UsMarketSessionGate}의 {@code
- * computeExpectedTradeDate()}에 의존하므로 {@code observability} 패키지에 두면 {@code kis → observability →
- * market → kis} 순환 의존이 발생한다(MdcArchitectureTest). market 슬라이스는 이미 kis에 의존하므로 이 클래스는 market →
- * observability 방향으로만 의존한다.
+ * <p>패키지 위치: {@code market.session} — {@link MarketSessionGate}({@code confirmedTradeDate()})와
+ * {@link UsMarketSessionGate}({@code computeExpectedTradeDate()})에 의존하므로 {@code observability} 패키지에
+ * 두면 {@code kis → observability → market → kis} 순환 의존이 발생한다(MdcArchitectureTest). market 슬라이스는 이미
+ * kis에 의존하므로 이 클래스는 market → observability 방향으로만 의존한다.
  */
 // @MX:NOTE: [AUTO] 커버리지 게이지 일1회 계산 진입점
 // @MX:REASON: SPEC-OBSV-WATERMARK-001 REQ-WM-010/011

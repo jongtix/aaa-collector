@@ -20,8 +20,8 @@ import org.springframework.stereotype.Component;
  * 행이 있다는 뜻이다. 백필 경로는 과거 구간 재조회라 소음이 있을 수 있어 알림 대상에서 뺀다(P-2). 카운터는 기동 시 경로별로 0을 등록해 재시작 직후 첫 증가도
  * 관측된다.
  *
- * <p>volume/tradingValue는 비교 대상에서 제외한다. KRX는 장 마감 직후 잠정치를 제공하고 T+1에 최종 확정치로 소급 수정하므로, 21:00 KST 수집
- * 시점(SPEC-COLLECTOR-AFTERMKT-001 REQ-AMK-001)의 volume도 구조적으로 확정치와 차이가 날 수 있다(19:00 수집 기준 실측 0~3%,
+ * <p>volume/tradingValue는 비교 대상에서 제외한다. KRX는 장 마감 직후 잠정치를 제공하고 T+1에 최종 확정치로 소급 수정하므로, 개장일 07:00 KST
+ * 수집 시점(SPEC-COLLECTOR-AFTERMKT-002)의 volume도 구조적으로 확정치와 차이가 날 수 있다(19:00 수집 기준 실측 0~3%,
  * SPEC-COLLECTOR-SHORTSALE-VOLRATE-CORRECTION-001 M2). 이 오차는 OHLC 기반 가격 분석 및 LightGBM 예측에 유의미한 영향을
  * 주지 않는다.
  *
