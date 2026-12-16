@@ -335,8 +335,8 @@ public class DomesticDailyOhlcvCollectionService {
      * @return 검증 통과 행 목록 + 최소 거래일 + 행 수 (없으면 rows=빈목록, oldestTradeDate=null, rowCount=0)
      * @throws InterruptedException 게이트 호출 인터럽트 시 전파
      */
-    // @MX:NOTE: [AUTO] fetchWindow — 비tx HTTP 단계. DB 미접촉. BackfillWindowExecutor가 @Transactional
-    // persistWindow와 교차 빈으로 순차 호출.
+    // @MX:NOTE: [AUTO] fetchWindow — 비tx HTTP 단계. 저장은 하지 않고 조회 시점 확정 거래일 상한 C(t)로
+    // 미확정 행만 뺀다. BackfillWindowExecutor가 @Transactional persistWindow와 교차 빈으로 순차 호출.
     // @MX:NOTE: [AUTO] rawRowCount = KIS 원본 응답 전체 행수(검증 거부 전) — GROUP_A 종료 판정 전용.
     // modYn="Y" 포함: 원주가 요청에서도 분할 구간 modYn="Y" 반환으로 조기종료 유발하므로 제외하지 않는다.
     // @MX:REASON: SPEC-COLLECTOR-BACKFILL-006 REQ-BACKFILL-082,-088
