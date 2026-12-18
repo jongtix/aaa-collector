@@ -82,7 +82,7 @@ jobs:
           distribution: temurin
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Run checks
         # includes jacoco 85% line coverage gate transitively via check dependsOn jacocoTestCoverageVerification
@@ -114,7 +114,7 @@ jobs:
           distribution: temurin
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # 잠금 상태 생성 스텝 — 이름은 "Derive"로 시작한다(실패 스텝을 이름으로 식별).
       # init 스크립트는 CI 작업 공간에서만 쓰이며 gradle.lockfile은 이 작업 공간 밖으로 나가지 않는다.
