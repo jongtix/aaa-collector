@@ -13,6 +13,11 @@ jacoco = "0.8.13"
 # micrometer-registry-prometheus는 Spring Boot BOM(spring-boot 4.1.2 → micrometer 1.17.2)이 관리하나,
 # 의존성 버전 단일 소스 원칙(CLAUDE.md)에 따라 BOM 관리 버전과 동일하게 명시 핀 고정한다.
 micrometer = "1.18.0"
+# Tomcat(tomcat-embed-core CVE-2026-118028 대응, 2026-12-22) — Spring Boot BOM이 관리하는 11.0.27은
+# Trivy CRITICAL에 걸리고 수정판은 11.0.29다(같은 11.0.x 라인). build.gradle.kts에서 tomcat.version
+# 오버라이드로 소비한다(core/websocket/el 버전 스큐 방지). 만료 게이트: DependencyVersionOverrideExpiryTest —
+# Boot가 흡수하면 이 항목+오버라이드+테스트를 함께 제거한다.
+tomcat = "11.0.29"
 
 [libraries]
 # Spring Boot (버전은 spring-dependency-management가 관리)

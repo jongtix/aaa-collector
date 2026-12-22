@@ -18,6 +18,13 @@ java {
     }
 }
 
+// --- Spring Boot BOM 관리 버전 덮어쓰기 (Trivy CRITICAL 대응, 2026-12-22) ---
+// - tomcat-embed-core 11.0.27 → CVE-2026-118028 (수정: 11.0.29)
+// 실제 버전 값은 gradle/libs.versions.toml 단일 소스에서 관리한다. Tomcat은 core/websocket/el 아티팩트가
+// 함께 해석되므로 BOM 프로퍼티 한 줄로 일괄 고정한다. 만료 게이트(DependencyVersionOverrideExpiryTest)가
+// 지나면 Boot가 흡수했는지 확인 후 이 줄 + 카탈로그 항목 + 해당 테스트를 함께 제거한다.
+extra["tomcat.version"] = libs.versions.tomcat.get()
+
 // --- JaCoCo 버전 고정 (libs.versions.toml 단일 소스) ---
 jacoco {
     toolVersion = libs.versions.jacoco.get()
