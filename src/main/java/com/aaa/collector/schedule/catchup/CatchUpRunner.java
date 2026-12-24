@@ -7,6 +7,7 @@ import com.aaa.collector.macro.MacroIndicatorRepository;
 import com.aaa.collector.market.MarketBatchScheduler;
 import com.aaa.collector.market.MarketIndicatorRepository;
 import com.aaa.collector.market.enums.IndicatorCode;
+import com.aaa.collector.observability.BatchLastLoadRepository;
 import com.aaa.collector.schedule.BatchCrons;
 import com.aaa.collector.stock.AnalystEstimateRepository;
 import com.aaa.collector.stock.CreditBalanceRepository;
@@ -45,6 +46,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 /**
@@ -67,6 +69,9 @@ import org.springframework.stereotype.Component;
  * MarketSessionGateRefresher})와 이 러너는 둘 다 {@link ApplicationReadyEvent} 리스너라 순서가 정해져 있지 않으므로, 체인
  * 단위만 나머지 단위를 모두 평가한 뒤 첫 캘린더 로드 시도가 끝나기를 상한까지 기다렸다가 평가한다. 시간을 넘기면 계산 불가 건너뜀으로 처리한다
  * (SPEC-COLLECTOR-AFTERMKT-002 REQ-AM2-008).
+ *
+ * <p>해외 일봉 단위는 행 생성 시각이 아니라 Redis에 남은 배치 완료 시각으로 판정한다 — 정기 배치가 정상 완료해도 백필이 먼저 넣은 봉 때문에 새 행이 거의 생기지
+ * 않아, 행 기준으로는 매번 누락으로 보인다(SPEC-COLLECTOR-CATCHUP-002).
  */
 // @MX:ANCHOR: [AUTO] 재시작 후 누락 배치 재실행 진입점
 // @MX:REASON: SPEC-COLLECTOR-CATCHUP-001 — ApplicationReadyEvent 리스너; 8개 스케줄러 fan_in >= 3
@@ -93,9 +98,6 @@ public class CatchUpRunner {
     /** 국내 체인 단위가 첫 캘린더 로드 시도를 기다리는 상한(REQ-AM2-008). 로드는 DB 조회 1회라 정상이면 즉시 끝난다. */
     static final Duration CALENDAR_LOAD_WAIT = Duration.ofSeconds(60);
 
-    private static final List<Market> OVERSEAS_MARKETS =
-            List.of(Market.NYSE, Market.NASDAQ, Market.AMEX, Market.US);
-
     private final DomesticDailyOhlcvScheduler domesticDailyOhlcvScheduler;
     private final OverseasDailyOhlcvScheduler overseasDailyOhlcvScheduler;
     private final ShortSaleOverseasScheduler shortSaleOverseasScheduler;
@@ -116,6 +118,7 @@ public class CatchUpRunner {
     private final MacroIndicatorRepository macroIndicatorRepository;
     private final MarketIndicatorRepository marketIndicatorRepository;
     private final EtfRepresentativeHistoryRepository etfRepresentativeHistoryRepository;
+    private final BatchLastLoadRepository batchLastLoadRepository;
 
     private final CatchUpProperties properties;
     private final Clock clock;
@@ -321,14 +324,11 @@ public class CatchUpRunner {
                         List.of(creditBalanceRepository::findMaxCreatedAt),
                         creditBalanceScheduler::collectCreditBalance),
                 new CatchUpUnit(
-                        "overseas-daily",
+                        OverseasDailyOhlcvScheduler.BATCH_LABEL,
                         BatchCrons.OVERSEAS_DAILY_CRON,
                         BatchCrons.OVERSEAS_DAILY_ZONE,
                         Freshness.INSTANT,
-                        List.of(
-                                () ->
-                                        dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(
-                                                OVERSEAS_MARKETS)),
+                        List.of(this::findOverseasDailyCompletedAt),
                         overseasDailyOhlcvScheduler::collectDaily),
                 new CatchUpUnit(
                         "overseas-shortsale",
@@ -387,5 +387,25 @@ public class CatchUpRunner {
                                         marketIndicatorRepository.findMaxCreatedAtByIndicatorCode(
                                                 IndicatorCode.USDKRW)),
                         marketBatchScheduler::collectUsdkrwDaily));
+    }
+
+    /**
+     * 해외 일봉 배치가 마지막으로 끝까지 진행한 시각을 KST로 반환한다 (SPEC-COLLECTOR-CATCHUP-002 REQ-CDB-001~005).
+     *
+     * <p>종목별 성공 여부와 무관한 완료 시각이다. 저장소 조회가 실패하면 값이 없는 것과 같이 취급해 재실행하게 한다 — 예외를 그대로 두면 단위별 격리가 삼켜 실제로
+     * 놓친 배치까지 건너뛴다. 중복 실행은 저장이 중복을 무시하므로 안전하다.
+     */
+    private Optional<LocalDateTime> findOverseasDailyCompletedAt() {
+        try {
+            return batchLastLoadRepository
+                    .find(OverseasDailyOhlcvScheduler.BATCH_LABEL)
+                    .map(completedAt -> LocalDateTime.ofInstant(completedAt, KST));
+        } catch (DataAccessException e) {
+            log.warn(
+                    "[catch-up] batch={} 완료 시각 조회 실패 — 누락으로 보고 재실행",
+                    OverseasDailyOhlcvScheduler.BATCH_LABEL,
+                    e);
+            return Optional.empty();
+        }
     }
 }

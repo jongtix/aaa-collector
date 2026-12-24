@@ -25,7 +25,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@value #TARGET_NAME}/{@value #SUCCESS_NAME}/{@value #FAIL_NAME}/{@value #SKIP_NAME} —
  *       대상/성공/실패/스킵 누적 카운터
  *   <li>{@value #COMPLETENESS_NAME} — 충족률 gauge(성공/대상, 대상 0이면 0)
- *   <li>{@value #LAST_LOAD_NAME} — 마지막 성공 적재 시각 gauge(KST epoch 초, ADR-009)
+ *   <li>{@value #LAST_LOAD_NAME} — 마지막 완료 시각 gauge(KST epoch 초, ADR-009)
  * </ul>
  *
  * <p>침묵 드롭(REQ-OBSV-023, DP4 단일 카운터): {@value #SILENT_DROP_NAME}는 사유별 라벨 없이 INSERT IGNORE 중복 외 사유로
@@ -65,7 +65,7 @@ public class BatchMetrics {
     /** batch → 충족률(성공/대상) gauge가 지연 조회하는 가변 상태. */
     private final Map<String, DoubleAdder> completeness = new ConcurrentHashMap<>();
 
-    /** batch → 마지막 성공 적재 epoch 초 gauge 상태. */
+    /** batch → 마지막 완료 epoch 초 gauge 상태. */
     private final Map<String, AtomicLong> lastLoad = new ConcurrentHashMap<>();
 
     /** batch → 마지막 실데이터 도착 epoch 초 gauge 상태 (DP-5, 현재 interest 한 배치만). */
@@ -133,7 +133,7 @@ public class BatchMetrics {
     }
 
     /**
-     * 배치의 마지막 성공 epoch를 Redis에 best-effort로 기록한다 (REQ-WSR-001/003).
+     * 배치의 마지막 완료 epoch를 Redis에 best-effort로 기록한다 (REQ-WSR-001/003).
      *
      * <p>기록 실패는 배치 흐름을 중단시키지 않는다 — {@link DataAccessException}(연결 오류·권한 거부 등)을 warn 로깅 후 흡수하고 계속
      * 진행한다({@code BatchMetricsWarmStarter.warm}의 예외 흡수 패턴과 동일 철학). 관측 보조 상태의 기록 실패가 데이터 수집 본질 작업을

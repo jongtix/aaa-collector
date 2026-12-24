@@ -3,6 +3,7 @@ package com.aaa.collector.schedule.catchup;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -14,6 +15,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.aaa.collector.common.gate.DomesticConfirmedWriteGuard;
 import com.aaa.collector.common.gate.FixedConfirmedTradeDateGate;
 import com.aaa.collector.common.gate.MarketOpenGate;
@@ -22,6 +27,8 @@ import com.aaa.collector.macro.MacroIndicatorRepository;
 import com.aaa.collector.market.MarketBatchScheduler;
 import com.aaa.collector.market.MarketIndicatorRepository;
 import com.aaa.collector.market.enums.IndicatorCode;
+import com.aaa.collector.observability.BatchLastLoadRepository;
+import com.aaa.collector.observability.BatchMetrics;
 import com.aaa.collector.schedule.BatchCrons;
 import com.aaa.collector.stock.AnalystEstimateRepository;
 import com.aaa.collector.stock.CreditBalanceRepository;
@@ -30,7 +37,10 @@ import com.aaa.collector.stock.FinancialRepository;
 import com.aaa.collector.stock.InvestorTrendRepository;
 import com.aaa.collector.stock.ShortSaleDomesticRepository;
 import com.aaa.collector.stock.ShortSaleOverseasRepository;
+import com.aaa.collector.stock.daily.CollectionResult;
+import com.aaa.collector.stock.daily.DailyCompletePublisher;
 import com.aaa.collector.stock.daily.DomesticDailyOhlcvScheduler;
+import com.aaa.collector.stock.daily.OverseasDailyOhlcvCollectionService;
 import com.aaa.collector.stock.daily.OverseasDailyOhlcvScheduler;
 import com.aaa.collector.stock.enums.Market;
 import com.aaa.collector.stock.etf.EtfRepresentativeHistoryRepository;
@@ -47,16 +57,25 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("CatchUpRunner — 재시작 후 누락 배치 즉시 재실행 (SPEC-COLLECTOR-CATCHUP-001 T4)")
@@ -92,6 +111,8 @@ class CatchUpRunnerTest {
     @Mock private MarketIndicatorRepository marketIndicatorRepository;
     @Mock private EtfRepresentativeHistoryRepository etfRepresentativeHistoryRepository;
 
+    @Mock private BatchLastLoadRepository batchLastLoadRepository;
+
     private ExpectedFireCalculator calculator;
 
     /** 기본 CatchUpProperties (grace=300s, timeout=600s). */
@@ -114,6 +135,15 @@ class CatchUpRunnerTest {
             CatchUpProperties props,
             MarketOpenGate gate,
             DomesticConfirmedWriteGuard guard) {
+        return buildRunner(clock, props, gate, guard, batchLastLoadRepository);
+    }
+
+    private CatchUpRunner buildRunner(
+            Clock clock,
+            CatchUpProperties props,
+            MarketOpenGate gate,
+            DomesticConfirmedWriteGuard guard,
+            BatchLastLoadRepository lastLoadRepository) {
         return new CatchUpRunner(
                 domesticDailyOhlcvScheduler,
                 overseasDailyOhlcvScheduler,
@@ -134,6 +164,7 @@ class CatchUpRunnerTest {
                 macroIndicatorRepository,
                 marketIndicatorRepository,
                 etfRepresentativeHistoryRepository,
+                lastLoadRepository,
                 props,
                 clock,
                 calculator,
@@ -597,11 +628,14 @@ class CatchUpRunnerTest {
             // Act
             runner.runCatchUp();
 
-            // Assert — 해외 단위 최신성 조회 → 캘린더 대기 → 국내 체인 최신성 조회 → 체인 재실행
-            InOrder inOrder = inOrder(dailyOhlcvRepository, gate, domesticDailyOhlcvScheduler);
-            inOrder.verify(dailyOhlcvRepository)
-                    .findMaxCreatedAtByMarketsIn(
-                            List.of(Market.NYSE, Market.NASDAQ, Market.AMEX, Market.US));
+            // Assert — 해외 단위 완료 시각 조회(SPEC-COLLECTOR-CATCHUP-002) → 캘린더 대기 → 국내 체인 최신성 조회 → 체인 재실행
+            InOrder inOrder =
+                    inOrder(
+                            batchLastLoadRepository,
+                            dailyOhlcvRepository,
+                            gate,
+                            domesticDailyOhlcvScheduler);
+            inOrder.verify(batchLastLoadRepository).find("overseas-daily");
             inOrder.verify(gate).awaitFirstCalendarLoadAttempt(any());
             inOrder.verify(dailyOhlcvRepository).findMaxCreatedAtByMarketsIn(domesticStockMarkets);
             inOrder.verify(domesticDailyOhlcvScheduler).collectDaily();
@@ -1001,6 +1035,217 @@ class CatchUpRunnerTest {
 
         private CatchUpUnit unitNamed(List<CatchUpUnit> units, String name) {
             return units.stream().filter(u -> name.equals(u.name())).findFirst().orElseThrow();
+        }
+    }
+
+    @Nested
+    @DisplayName("overseas-daily — 행 생성 시각 대신 배치 완료 시각으로 판정 (SPEC-COLLECTOR-CATCHUP-002)")
+    class OverseasDailyCompletionTime {
+
+        private static final String OVERSEAS_DAILY_KEY =
+                "observability:collector:last-load:overseas-daily";
+
+        /** 2026-12-21(월) 16:30 EST = 21:30Z — 겨울 예정 발화. */
+        private static final long WINTER_FIRE_EPOCH = 1_797_888_600L;
+
+        private static final Instant WINTER_FIRE = Instant.ofEpochSecond(WINTER_FIRE_EPOCH);
+
+        /** 재시작 시각 — 겨울 예정 발화 1시간 뒤(유예 경과, 같은 ET 날짜). */
+        private static final Instant WINTER_RESTART = WINTER_FIRE.plusSeconds(3_600);
+
+        private final List<Market> overseasMarkets =
+                List.of(Market.NYSE, Market.NASDAQ, Market.AMEX, Market.US);
+
+        /** 저장소는 실제 구현을 쓰고 Redis만 대역으로 바꾼다 — epoch 문자열 해석까지 함께 검증한다. */
+        @Mock private StringRedisTemplate redisTemplate;
+
+        /** Redis 문자열 저장소 대역. */
+        private final Map<String, String> redis = new ConcurrentHashMap<>();
+
+        private Logger runnerLogger;
+        private ListAppender<ILoggingEvent> logAppender;
+
+        @BeforeEach
+        void attachLogAppender() {
+            runnerLogger = (Logger) LoggerFactory.getLogger(CatchUpRunner.class);
+            logAppender = new ListAppender<>();
+            logAppender.start();
+            runnerLogger.addAppender(logAppender);
+        }
+
+        @AfterEach
+        void detachLogAppender() {
+            runnerLogger.detachAppender(logAppender);
+            logAppender.stop();
+        }
+
+        @ParameterizedTest(name = "{0} 예정 발화 epoch={1}, 완료 = 발화 + {2}초 → 재실행 0회")
+        @CsvSource({
+            "EST, 1797888600, 0", // 2026-12-21(월) 16:30 EST
+            "EST, 1797888600, 420",
+            "EDT, 1782160200, 0", // 2026-06-22(월) 16:30 EDT
+            "EDT, 1782160200, 420"
+        })
+        @DisplayName("AC-CDB-001: 완료 시각이 예정 발화와 같거나 늦으면 행이 오래됐어도 재실행하지 않는다")
+        void completedAtOrAfterFire_notRerunEvenIfRowsAreOld(
+                String season, long fireEpoch, long completionDelay) {
+            // Arrange — 해외 일봉 행의 최근 생성 시각은 예정 발화 하루 전
+            Instant fire = Instant.ofEpochSecond(fireEpoch);
+            givenRedisBackedByMap();
+            redis.put(OVERSEAS_DAILY_KEY, Long.toString(fireEpoch + completionDelay));
+            givenOverseasRowsCreatedAt(fire.minusSeconds(86_400));
+
+            // Act
+            runCatchUpAt(fire.plusSeconds(3_600));
+
+            // Assert
+            verify(overseasDailyOhlcvScheduler, never()).collectDaily();
+        }
+
+        @Test
+        @DisplayName("AC-CDB-002: 완료 시각이 예정 발화보다 이르면 행이 새로 생겼어도 한 번 재실행한다")
+        void completedBeforeFire_rerunOnceEvenIfRowsAreFresh() {
+            // Arrange — 완료는 발화 1초 전, 행은 발화 10분 뒤 생성(백필 등)
+            givenRedisBackedByMap();
+            redis.put(OVERSEAS_DAILY_KEY, Long.toString(WINTER_FIRE_EPOCH - 1));
+            givenOverseasRowsCreatedAt(WINTER_FIRE.plusSeconds(600));
+
+            // Act
+            runCatchUpAt(WINTER_RESTART);
+
+            // Assert
+            verify(overseasDailyOhlcvScheduler, times(1)).collectDaily();
+        }
+
+        @Test
+        @DisplayName("AC-CDB-003: 완료 시각 키가 없으면 한 번 재실행한다")
+        void completionMissing_rerunOnce() {
+            givenRedisBackedByMap();
+            givenOverseasRowsCreatedAt(WINTER_FIRE.plusSeconds(600));
+
+            runCatchUpAt(WINTER_RESTART);
+
+            verify(overseasDailyOhlcvScheduler, times(1)).collectDaily();
+        }
+
+        @Test
+        @DisplayName("AC-CDB-003: 완료 시각 값이 숫자가 아니면 한 번 재실행한다")
+        void completionCorrupted_rerunOnce() {
+            givenRedisBackedByMap();
+            redis.put(OVERSEAS_DAILY_KEY, "not-a-number");
+            givenOverseasRowsCreatedAt(WINTER_FIRE.plusSeconds(600));
+
+            runCatchUpAt(WINTER_RESTART);
+
+            verify(overseasDailyOhlcvScheduler, times(1)).collectDaily();
+        }
+
+        @Test
+        @DisplayName("AC-CDB-004: Redis 조회가 실패하면 WARN을 남기고 한 번 재실행하며 다음 단위 평가를 잇는다")
+        void redisLookupFails_warnsAndRerunsAndContinues() {
+            // Arrange
+            lenient()
+                    .when(redisTemplate.opsForValue())
+                    .thenThrow(new RedisConnectionFailureException("연결 실패"));
+            givenOverseasRowsCreatedAt(WINTER_FIRE.plusSeconds(600));
+
+            // Act
+            runCatchUpAt(WINTER_RESTART);
+
+            // Assert — 다음 단위(overseas-shortsale)는 최신성이 비어 있어 재실행까지 이어진다
+            assertThat(logAppender.list)
+                    .filteredOn(event -> event.getLevel() == Level.WARN)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("overseas-daily"));
+            InOrder inOrder = inOrder(overseasDailyOhlcvScheduler, shortSaleOverseasScheduler);
+            inOrder.verify(overseasDailyOhlcvScheduler, times(1)).collectDaily();
+            inOrder.verify(shortSaleOverseasScheduler).collect();
+        }
+
+        @ParameterizedTest(name = "{0}: 시도 {1}, 성공 {2}, 건너뜀 {3} → 완료로 보고 재실행 0회")
+        @CsvSource({
+            "정상 완료, 50, 50, 0, false",
+            "휴장일(대상 0건), 0, 0, 0, false",
+            "전 종목 건너뜀, 50, 0, 50, false",
+            "전 종목 실패, 50, 0, 0, false",
+            "이벤트 발행만 실패, 50, 50, 0, true"
+        })
+        @DisplayName("AC-CDB-006/008: 스케줄러가 예외 없이 끝나며 기록한 완료 시각을 캐치업이 읽어 재실행하지 않는다")
+        void schedulerCompletionIsReadByCatchUp(
+                String scenario, int attempted, int succeeded, int skipped, boolean publishFails) {
+            // Arrange — 실제 스케줄러·계측·저장소를 같은 Redis 대역에 연결해 정기 배치를 끝까지 실행한다
+            givenRedisBackedByMap();
+            givenOverseasRowsCreatedAt(WINTER_FIRE.minusSeconds(86_400));
+            Instant completedAt = WINTER_FIRE.plusSeconds(420);
+            runScheduledBatch(
+                    completedAt, new CollectionResult(attempted, succeeded, skipped), publishFails);
+
+            // Act
+            runCatchUpAt(WINTER_RESTART);
+
+            // Assert
+            assertThat(redis)
+                    .containsEntry(OVERSEAS_DAILY_KEY, Long.toString(completedAt.getEpochSecond()));
+            verify(overseasDailyOhlcvScheduler, never()).collectDaily();
+        }
+
+        private void runCatchUpAt(Instant now) {
+            Clock clock = Clock.fixed(now, KST);
+            MarketOpenGate gate = new FixedConfirmedTradeDateGate(LocalDate.of(2026, 6, 19));
+            buildRunner(
+                            clock,
+                            defaultProperties(),
+                            gate,
+                            newGuard(gate, clock),
+                            new BatchLastLoadRepository(redisTemplate))
+                    .runCatchUp();
+        }
+
+        private void runScheduledBatch(
+                Instant completedAt, CollectionResult result, boolean publishFails) {
+            if (publishFails) {
+                when(redisTemplate.opsForStream())
+                        .thenThrow(new RedisConnectionFailureException("발행 실패"));
+            } else {
+                when(redisTemplate.opsForStream()).thenReturn(mock());
+            }
+            OverseasDailyOhlcvCollectionService collectionService =
+                    mock(OverseasDailyOhlcvCollectionService.class);
+            when(collectionService.collect(any())).thenReturn(result);
+            Clock clock = Clock.fixed(completedAt, KST);
+            BatchMetrics metrics =
+                    new BatchMetrics(
+                            new SimpleMeterRegistry(),
+                            clock,
+                            new BatchLastLoadRepository(redisTemplate));
+
+            new OverseasDailyOhlcvScheduler(
+                            collectionService,
+                            new DailyCompletePublisher(redisTemplate),
+                            clock,
+                            metrics)
+                    .collectDaily();
+        }
+
+        /** 완료 시각 판정에는 쓰이지 않아야 하는 값이다(REQ-CDB-005) — 조회되지 않을 수 있어 lenient. */
+        private void givenOverseasRowsCreatedAt(Instant createdAt) {
+            lenient()
+                    .when(dailyOhlcvRepository.findMaxCreatedAtByMarketsIn(overseasMarkets))
+                    .thenReturn(Optional.of(LocalDateTime.ofInstant(createdAt, KST)));
+        }
+
+        private void givenRedisBackedByMap() {
+            ValueOperations<String, String> valueOps = mock();
+            lenient().when(redisTemplate.opsForValue()).thenReturn(valueOps);
+            lenient()
+                    .when(valueOps.get(anyString()))
+                    .thenAnswer(invocation -> redis.get(invocation.<String>getArgument(0)));
+            lenient()
+                    .doAnswer(
+                            invocation ->
+                                    redis.put(invocation.getArgument(0), invocation.getArgument(1)))
+                    .when(valueOps)
+                    .set(anyString(), anyString());
         }
     }
 
