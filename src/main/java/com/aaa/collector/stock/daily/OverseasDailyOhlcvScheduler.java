@@ -32,8 +32,11 @@ public class OverseasDailyOhlcvScheduler {
 
     private static final ZoneId ET = ZoneId.of("America/New_York");
 
-    /** 해외 일봉 배치 계측 라벨 (REQ-OBSV-020/021). */
-    private static final String BATCH_LABEL = "overseas-daily";
+    /**
+     * 해외 일봉 배치 계측 라벨 (REQ-OBSV-020/021). 완료 시각을 기록하는 이 스케줄러와 그 값을 읽는 캐치업이 함께 쓴다
+     * (SPEC-COLLECTOR-CATCHUP-002 REQ-CDB-007).
+     */
+    public static final String BATCH_LABEL = "overseas-daily";
 
     private final OverseasDailyOhlcvCollectionService collectionService;
     private final DailyCompletePublisher publisher;
