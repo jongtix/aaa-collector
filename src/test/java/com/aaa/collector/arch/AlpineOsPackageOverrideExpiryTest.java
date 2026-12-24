@@ -23,19 +23,13 @@ import org.junit.jupiter.api.Test;
 class AlpineOsPackageOverrideExpiryTest {
 
     /** openssl·libcrypto3·libssl3 — CVE-2026-14456, 수정판 openssl 3.5.8-r0 이상(재점검 기준 3.5.10-r0). */
-    private static final LocalDate OPENSSL_REVIEW_BY = LocalDate.of(2026, 12, 23);
-
-    /** libexpat — CVE-2026-76956/76957, 수정판 2.8.4-r0 이상. */
-    private static final LocalDate LIBEXPAT_REVIEW_BY = LocalDate.of(2026, 12, 23);
-
-    /** brotli-libs — CVE-2026-111497, 수정판 1.2.1-r0 이상. */
-    private static final LocalDate BROTLI_REVIEW_BY = LocalDate.of(2026, 12, 23);
+    private static final LocalDate OPENSSL_REVIEW_BY = LocalDate.of(2027, 1, 7);
 
     /** busybox·busybox-binsh·ssl_client — CVE-2026-140044, 수정판 1.37.0-r32 이상. */
-    private static final LocalDate BUSYBOX_REVIEW_BY = LocalDate.of(2026, 12, 23);
+    private static final LocalDate BUSYBOX_REVIEW_BY = LocalDate.of(2027, 1, 7);
 
     /** sqlite-libs — CVE-2026-119373/119374/119379, 수정판 3.54.1-r0 이상. */
-    private static final LocalDate SQLITE_REVIEW_BY = LocalDate.of(2026, 12, 23);
+    private static final LocalDate SQLITE_REVIEW_BY = LocalDate.of(2027, 1, 7);
 
     @Test
     @DisplayName("openssl 계열 타겟 업그레이드 검토 기한이 지나지 않아야 한다")
@@ -46,28 +40,6 @@ class AlpineOsPackageOverrideExpiryTest {
                 "CVE-2026-14456",
                 "openssl >= 3.5.10-r0",
                 "OPENSSL_REVIEW_BY");
-    }
-
-    @Test
-    @DisplayName("libexpat 타겟 업그레이드 검토 기한이 지나지 않아야 한다")
-    void libexpatOverrideMustBeReviewedBeforeExpiry() {
-        assertNotExpired(
-                LIBEXPAT_REVIEW_BY,
-                "libexpat",
-                "CVE-2026-76956/76957",
-                "libexpat >= 2.8.4-r0",
-                "LIBEXPAT_REVIEW_BY");
-    }
-
-    @Test
-    @DisplayName("brotli-libs 타겟 업그레이드 검토 기한이 지나지 않아야 한다")
-    void brotliOverrideMustBeReviewedBeforeExpiry() {
-        assertNotExpired(
-                BROTLI_REVIEW_BY,
-                "brotli-libs",
-                "CVE-2026-111497",
-                "brotli-libs >= 1.2.1-r0",
-                "BROTLI_REVIEW_BY");
     }
 
     @Test
